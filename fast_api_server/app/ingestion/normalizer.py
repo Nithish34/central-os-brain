@@ -1,13 +1,15 @@
 import uuid
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from sqlalchemy.orm import Session
 from app.models.event import CompanyEvent
 from app.models.conflict import Conflict
 from app.models.document import Document
 from app.ingestion.schemas import CanonicalCompanyEvent, ActorSchema, ContentSchema, ContextSchema, VisibilitySchema
-from app.services.layer2_intelligence.rag_engine import RAGEngineService
+from app.events.schemas import CanonicalEvent, ActorInfo, SourceInfo
+from app.events.ingestion import EventIngestionService
+from app.workers.runner import worker_runner
 
 
 class EventNormalizer:
@@ -85,28 +87,80 @@ class EventNormalizer:
 
     @staticmethod
     def persist_and_route(db: Session, canonical: CanonicalCompanyEvent) -> CompanyEvent:
-        # Create CompanyEvent record
+        """
+        Bridges CanonicalCompanyEvent into the unified canonical event pipeline:
+        EventIngestionService (CanonicalEventModel + EventOutbox) -> WorkerRunner -> CompanyEvent.
+        """
         text_content = canonical.content.text or canonical.content.summary or ""
-        db_event = CompanyEvent(
-            id=canonical.eventId,
-            source=canonical.source.capitalize(),
-            type=canonical.eventType,
-            title=canonical.content.title or "Ingested Event",
-            content=text_content,
-            author=canonical.actor.displayName or canonical.actor.id,
-            owner="Platform Engineering",
-            timestamp=canonical.occurredAt,
-            authority_score=0.94,
-            freshness_score=0.99,
-            pipeline_stage="processed",
-            event_type_normalized="architecture_decision",
-            ingestion_source=f"{canonical.source}-connector",
-            vector_indexed=True,
+        occurred_dt = datetime.now(timezone.utc)
+        if canonical.occurredAt:
+            try:
+                occurred_dt = datetime.fromisoformat(canonical.occurredAt)
+            except ValueError:
+                pass
+
+        canonical_event = CanonicalEvent(
+            event_id=canonical.eventId,
+            organization_id=canonical.organizationId,
+            provider=canonical.source.lower(),
+            event_type=canonical.eventType,
+            external_event_id=canonical.sourceEventId,
+            actor=ActorInfo(
+                id=canonical.actor.id,
+                display_name=canonical.actor.displayName or canonical.actor.id,
+            ),
+            source=SourceInfo(
+                provider=canonical.source.lower(),
+                workspace_id=canonical.context.workspaceId or "Platform Engineering",
+                channel_id=canonical.context.channelId,
+                repository_id=canonical.context.repositoryId,
+                resource_url=canonical.sourceUrl,
+            ),
+            occurred_at=occurred_dt,
+            payload={
+                "title": canonical.content.title or "Ingested Event",
+                "text": text_content,
+                "summary": canonical.content.summary or "",
+            },
+            correlation_id=canonical.correlationId,
+            idempotency_key=f"{canonical.source.lower()}:{canonical.sourceEventId}:{canonical.eventId}",
+            metadata=canonical.metadata or {},
         )
-        db_event.tags = ["ingestion", canonical.source, canonical.eventType]
-        db.add(db_event)
-        db.commit()
-        db.refresh(db_event)
+
+        EventIngestionService.ingest_event(db, canonical_event)
+        worker_runner.process_all_pending(db)
+
+        db_event = (
+            db.query(CompanyEvent)
+            .filter(
+                CompanyEvent.organization_id == canonical.organizationId,
+                CompanyEvent.provider_event_id == canonical_event.event_id,
+            )
+            .first()
+        )
+        if not db_event:
+            db_event = CompanyEvent(
+                id=canonical.eventId,
+                organization_id=canonical.organizationId,
+                provider_event_id=canonical_event.event_id,
+                source=canonical.source.capitalize(),
+                type=canonical.eventType,
+                title=canonical.content.title or "Ingested Event",
+                content=text_content,
+                author=canonical.actor.displayName or canonical.actor.id,
+                owner="Platform Engineering",
+                timestamp=canonical.occurredAt,
+                authority_score=0.94,
+                freshness_score=0.99,
+                pipeline_stage="processed",
+                event_type_normalized="architecture_decision",
+                ingestion_source=f"{canonical.source}-connector",
+                vector_indexed=True,
+            )
+            db_event.tags = ["ingestion", canonical.source, canonical.eventType]
+            db.add(db_event)
+            db.commit()
+            db.refresh(db_event)
 
         # ── Real-Time Layer 2 Conflict Detection & Evidence Linking ──────────────
         lower_text = text_content.lower()
@@ -130,11 +184,16 @@ class EventNormalizer:
             db.commit()
         else:
             # Dynamically create a new Conflict in the Inbox for unmapped topics
-            first_doc = db.query(Document).first()
+            first_doc = (
+                db.query(Document)
+                .filter(Document.organization_id == canonical.organizationId)
+                .first()
+            )
             if first_doc and len(text_content.strip()) > 10:
                 new_conflict_id = f"conflict-live-{uuid.uuid4().hex[:6]}"
                 new_conflict = Conflict(
                     id=new_conflict_id,
+                    organization_id=canonical.organizationId,
                     title=f"Live Drift: {canonical.content.title or 'Operational Policy Update'}",
                     severity="high",
                     domain="Platform Engineering",
