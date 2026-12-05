@@ -15,6 +15,9 @@ import { AuthModal } from './components/auth/AuthModal';
 import { AuthPage } from './components/auth/AuthPage';
 import { apiService, setAuthToken } from './services/api';
 import { identifyUser, resetAnalytics, trackEvent } from './lib/posthog';
+import { isConvexEnabled } from './lib/backendMode';
+import { authClient } from './lib/authClient';
+import { ConvexDashboardSubscriber } from './hooks/useCBrainData';
 import {
   Conflict,
   KnowledgeHealth,
@@ -180,8 +183,11 @@ export const AppContent: React.FC = () => {
     }
   }, []);
 
-  // Initial Boot & Smart Polling Loop
+  // Initial Boot & Smart Polling Loop (FastAPI mode only; Convex mode uses reactive WebSocket subscriptions)
   useEffect(() => {
+    if (isConvexEnabled()) {
+      return;
+    }
     // Validate active session token if present
     const storedToken = localStorage.getItem('cb_token');
     const storedAvatar = localStorage.getItem('cb_user_avatar');
@@ -291,6 +297,9 @@ export const AppContent: React.FC = () => {
               setUserProfile((prev) => (prev ? { ...prev, ...updated } : (updated as UserProfile)));
             }}
             onSignOut={() => {
+              if (isConvexEnabled()) {
+                void authClient.signOut();
+              }
               localStorage.removeItem('cb_token');
               localStorage.removeItem('cb_user_avatar');
               setUserProfile(null);
@@ -345,7 +354,22 @@ export const AppContent: React.FC = () => {
   }
 
   return (
-    <AppShell
+    <>
+      {isConvexEnabled() && (
+        <ConvexDashboardSubscriber
+          onLiveChange={setIsApiLive}
+          onUser={setUserProfile}
+          onSnapshot={(snap) => {
+            setHealth(snap.health);
+            setConflicts(snap.conflicts);
+            setMemory(snap.memory);
+            setWorkflows(snap.workflows);
+            setAuditLogs(snap.auditLogs);
+            setIntegrations(snap.integrations);
+          }}
+        />
+      )}
+      <AppShell
       currentView={currentView}
       onNavigate={handleNavigate}
       isApiLive={isApiLive}
@@ -373,7 +397,8 @@ export const AppContent: React.FC = () => {
           refreshAll();
         }}
       />
-    </AppShell>
+      </AppShell>
+    </>
   );
 };
 

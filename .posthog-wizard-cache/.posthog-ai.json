@@ -1,0 +1,5 @@
+{
+  "provider": "gemini",
+  "package": "posthog~=8.0",
+  "otel_init_file": "fast_api_server/app/services/layer2_intelligence/nlp_chat_engine.py"
+}

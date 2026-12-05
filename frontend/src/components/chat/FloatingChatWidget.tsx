@@ -1,6 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { MessageSquare, X, Send, Sparkles, Maximize2, BookOpen } from 'lucide-react';
 import { apiService } from '../../services/api';
+import { isConvexEnabled } from '../../lib/backendMode';
+import { convexClient } from '../../lib/convexClient';
+import { api } from '../../../../convex/_generated/api';
 import { ChatMessage, ChatCitation } from '../../types';
 
 interface FloatingChatWidgetProps {
@@ -58,6 +61,29 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
     setLoading(true);
 
     try {
+      if (isConvexEnabled() && convexClient) {
+        const res = await convexClient.action(api.chat.sendMessage, {
+          organizationId: 'org-default',
+          userId: 'default-user',
+          message: text,
+        });
+        setMessages((prev) => {
+          const updated = [...prev];
+          const lastIdx = updated.length - 1;
+          if (lastIdx >= 0 && updated[lastIdx].role === 'bot') {
+            updated[lastIdx] = {
+              ...updated[lastIdx],
+              text: res.answer,
+              engine: 'convex-gemini',
+              sources: (res.citations || []) as any,
+              isStreaming: false,
+            };
+          }
+          return updated;
+        });
+        setLoading(false);
+        return;
+      }
       await apiService.streamChatMessage(
         { message: text },
         // onChunk

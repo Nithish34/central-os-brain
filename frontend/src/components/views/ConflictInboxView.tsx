@@ -34,6 +34,10 @@ import {
 } from 'lucide-react';
 import { Conflict, KnowledgeHealth, RiskCheckResult } from '../../types';
 import { apiService } from '../../services/api';
+import { isConvexEnabled } from '../../lib/backendMode';
+import { convexClient } from '../../lib/convexClient';
+import { trackEvent } from '../../lib/posthog';
+import { api } from '../../../../convex/_generated/api';
 import { useToast } from '../ui/ToastContainer';
 import { ConfidenceMeter } from '../ui/ConfidenceMeter';
 
@@ -102,8 +106,11 @@ export const ConflictInboxView: React.FC<ConflictInboxViewProps> = ({
 
   const loadRiskCheck = async (id: string) => {
     try {
-      const res = await apiService.getRiskCheck(id);
-      setRiskData(res);
+      const res =
+        isConvexEnabled() && convexClient
+          ? await convexClient.query(api.dashboard.getRiskCheck, { conflictId: id as any })
+          : await apiService.getRiskCheck(id);
+      setRiskData(res as any);
     } catch {
       setRiskData(null);
     }
@@ -113,7 +120,15 @@ export const ConflictInboxView: React.FC<ConflictInboxViewProps> = ({
     if (!selectedConflict || actionLoading) return;
     setActionLoading(true);
     try {
-      await apiService.approveConflict(selectedConflict.id);
+      if (isConvexEnabled() && convexClient) {
+        await convexClient.mutation(api.execution.approveConflict, {
+          conflictId: selectedConflict.id as any,
+          actor: 'Admin',
+        });
+      } else {
+        await apiService.approveConflict(selectedConflict.id);
+      }
+      trackEvent('conflict_approved', { conflict_id: selectedConflict.id });
       showToast(`✅ Confirmed — knowledge base updated.`, 'success');
       onRefreshAll();
       if (onNavigateReviewed) {
@@ -132,7 +147,15 @@ export const ConflictInboxView: React.FC<ConflictInboxViewProps> = ({
     if (!selectedConflict || actionLoading) return;
     setActionLoading(true);
     try {
-      await apiService.rejectConflict(selectedConflict.id);
+      if (isConvexEnabled() && convexClient) {
+        await convexClient.mutation(api.execution.rejectConflict, {
+          conflictId: selectedConflict.id as any,
+          actor: 'Admin',
+        });
+      } else {
+        await apiService.rejectConflict(selectedConflict.id);
+      }
+      trackEvent('conflict_rejected', { conflict_id: selectedConflict.id });
       showToast(`Dismissed — no changes were made.`, 'warning');
       onRefreshAll();
     } catch (err: any) {

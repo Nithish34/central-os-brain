@@ -217,6 +217,8 @@ async def chat(
         api_key=req.api_key,
         model=req.model,
         org_id=org_id,
+        session_id=session_id,
+        distinct_id=str(current_user.id) if current_user else None,
     )
 
     bot_now = datetime.now(timezone.utc)
@@ -309,6 +311,8 @@ async def chat_stream_endpoint(
                 api_key=req.api_key,
                 model=req.model,
                 org_id=org_id,
+                session_id=session_id,
+                distinct_id=str(current_user.id) if current_user else None,
             ):
                 payload = json.loads(raw_json_str)
                 if not payload.get("done"):

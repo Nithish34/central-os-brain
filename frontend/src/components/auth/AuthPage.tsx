@@ -6,6 +6,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { apiService } from '../../services/api';
+import { isConvexEnabled } from '../../lib/backendMode';
+import { authClient } from '../../lib/authClient';
 import { useToast } from '../ui/ToastContainer';
 import { UserProfile } from '../../types';
 import './AuthPage.css';
@@ -57,9 +59,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     setIsLoading(true);
     try {
-      const data = await apiService.login(loginEmail, loginPassword);
-      showToast(`Welcome back, ${data.user.display_name}!`, 'success');
-      onAuthSuccess(data.user);
+      if (isConvexEnabled()) {
+        const res = await authClient.signIn.email({ email: loginEmail, password: loginPassword });
+        if (res.error) throw new Error(res.error.message || 'Sign in failed');
+        const u = res.data?.user;
+        const profile = { id: u?.id || 'user', email: u?.email || loginEmail, display_name: u?.name || loginEmail, full_name: u?.name || loginEmail, role: 'owner' };
+        showToast(`Welcome back, ${profile.display_name}!`, 'success');
+        onAuthSuccess(profile as any);
+      } else {
+        const data = await apiService.login(loginEmail, loginPassword);
+        showToast(`Welcome back, ${data.user.display_name}!`, 'success');
+        onAuthSuccess(data.user);
+      }
     } catch (err: any) {
       showToast(`Sign in error: ${err.message}`, 'error');
     } finally {
@@ -86,9 +97,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setIsLoading(true);
     try {
       const orgName = `${fullName.trim()}'s Workspace`;
-      const data = await apiService.register(signupEmail, signupPassword, fullName, orgName);
-      showToast(`Account created! Welcome, ${data.user.display_name}.`, 'success');
-      onAuthSuccess(data.user);
+      if (isConvexEnabled()) {
+        const res = await authClient.signUp.email({ email: signupEmail, password: signupPassword, name: fullName });
+        if (res.error) throw new Error(res.error.message || 'Sign up failed');
+        await authClient.organization.create({ name: orgName, slug: orgName.toLowerCase().replace(/[^a-z0-9]+/g, '-') }).catch(() => {});
+        const u = res.data?.user;
+        const profile = { id: u?.id || 'user', email: u?.email || signupEmail, display_name: u?.name || fullName, full_name: u?.name || fullName, role: 'owner' };
+        showToast(`Account created! Welcome, ${profile.display_name}.`, 'success');
+        onAuthSuccess(profile as any);
+      } else {
+        const data = await apiService.register(signupEmail, signupPassword, fullName, orgName);
+        showToast(`Account created! Welcome, ${data.user.display_name}.`, 'success');
+        onAuthSuccess(data.user);
+      }
     } catch (err: any) {
       showToast(`Sign up error: ${err.message}`, 'error');
     } finally {
@@ -100,6 +121,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const handleGoogleAuth = async () => {
     setIsLoading(true);
     try {
+      if (isConvexEnabled()) {
+        await authClient.signIn.social({ provider: 'google', callbackURL: `${window.location.origin}/#chat` });
+        return;
+      }
       // Direct user to Google's official OAuth consent screen configured in Google Cloud Console
       const data = await apiService.getGoogleAuthorizeUrl();
       if (data?.authorization_url) {

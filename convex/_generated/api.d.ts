@@ -10,8 +10,10 @@
 
 import type * as auth from "../auth.js";
 import type * as chat from "../chat.js";
+import type * as chatSessions from "../chatSessions.js";
 import type * as conflicts from "../conflicts.js";
 import type * as crons from "../crons.js";
+import type * as dashboard from "../dashboard.js";
 import type * as documents from "../documents.js";
 import type * as execution from "../execution.js";
 import type * as http from "../http.js";
@@ -20,6 +22,7 @@ import type * as lib_gemini from "../lib/gemini.js";
 import type * as lib_posthog from "../lib/posthog.js";
 import type * as lib_supabaseStorage from "../lib/supabaseStorage.js";
 import type * as rag from "../rag.js";
+import type * as seed from "../seed.js";
 import type * as workflows from "../workflows.js";
 
 import type {
@@ -31,8 +34,10 @@ import type {
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   chat: typeof chat;
+  chatSessions: typeof chatSessions;
   conflicts: typeof conflicts;
   crons: typeof crons;
+  dashboard: typeof dashboard;
   documents: typeof documents;
   execution: typeof execution;
   http: typeof http;
@@ -41,6 +46,7 @@ declare const fullApi: ApiFromModules<{
   "lib/posthog": typeof lib_posthog;
   "lib/supabaseStorage": typeof lib_supabaseStorage;
   rag: typeof rag;
+  seed: typeof seed;
   workflows: typeof workflows;
 }>;
 

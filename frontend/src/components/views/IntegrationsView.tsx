@@ -1,3 +1,6 @@
+import { isConvexEnabled } from '../../lib/backendMode';
+import { convexClient } from '../../lib/convexClient';
+import { api } from '../../../../convex/_generated/api';
 import React, { useState, useEffect } from 'react';
 import {
   RefreshCw, Zap, Lock, Copy, Check, Send, X, Sliders,
@@ -237,7 +240,22 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
   const handleSimulateEvent = async () => {
     setIsSimulating(true);
     try {
-      await apiService.simulateIncomingEvent({ source: simSource, eventType: simEventType, title: simTitle, content: simContent, author: simAuthor });
+      if (isConvexEnabled() && convexClient) {
+        await convexClient.mutation(api.ingestion.ingestCanonicalEvent, {
+          organizationId: 'org-default',
+          provider: simSource,
+          eventType: simEventType,
+          idempotencyKey: `sim:${simSource}:${Date.now()}`,
+          actorId: simAuthor || 'sim-user',
+          actorName: simAuthor || 'Simulated User',
+          title: simTitle,
+          content: simContent,
+          payloadJson: JSON.stringify({ title: simTitle, content: simContent }),
+          correlationId: `corr-sim-${Date.now()}`,
+        });
+      } else {
+        await apiService.simulateIncomingEvent({ source: simSource, eventType: simEventType, title: simTitle, content: simContent, author: simAuthor });
+      }
       showToast('Event simulated! Canonical event created and published to Redis.', 'success');
       setShowSimulator(false);
       onRefreshAll();

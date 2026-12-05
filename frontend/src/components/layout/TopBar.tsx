@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { RefreshCw, Zap, ShieldCheck, User, Shield, Search, Building } from 'lucide-react';
 import { apiService } from '../../services/api';
+import { isConvexEnabled } from '../../lib/backendMode';
+import { convexClient } from '../../lib/convexClient';
+import { api } from '../../../../convex/_generated/api';
 import { useToast } from '../ui/ToastContainer';
 import { UserProfile } from '../../types';
 
@@ -48,7 +51,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   const handleReset = async () => {
     setIsResetting(true);
     try {
-      await apiService.resetDemo();
+      if (isConvexEnabled() && convexClient) {
+        await convexClient.mutation(api.seed.seedDemoData, { organizationId: 'org-default' });
+      } else {
+        await apiService.resetDemo();
+      }
       showToast('🔄 Demo state cleanly reset to baseline!', 'success');
       onResetComplete();
     } catch (err: any) {

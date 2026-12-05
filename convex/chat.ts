@@ -10,6 +10,7 @@ export const sendMessage = action({
     organizationId: v.string(),
     userId: v.string(),
     message: v.string(),
+    sessionId: v.optional(v.id("chatSessions")),
   },
   handler: async (ctx, args): Promise<{ answer: string; citations: LoadedChunk[] }> => {
     const queryVec = await embedTextGemini(args.message, 768);
@@ -35,6 +36,15 @@ export const sendMessage = action({
       (citations.length > 0
         ? `Based on C-Brain records:\n${contextText}`
         : "No matching indexed documents found yet.");
+
+    if (args.sessionId) {
+      await ctx.runMutation(internal.chatSessions.appendExchange, {
+        sessionId: args.sessionId,
+        userMessage: args.message,
+        assistantMessage: answer,
+        citationsJson: JSON.stringify(citations),
+      });
+    }
 
     await captureServerEvent(args.userId, "chat_query", {
       organization_id: args.organizationId,

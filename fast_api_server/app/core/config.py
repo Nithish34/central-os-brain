@@ -103,6 +103,8 @@ class Settings(BaseSettings):
     ENABLE_LIVE_WORKFLOW_ACTIONS: bool = False
 
     # LLM, Embeddings, Vector Store & Knowledge Graph
+    POSTHOG_PROJECT_TOKEN: Optional[str] = None
+    POSTHOG_HOST: Optional[str] = None
     GEMINI_API_KEY: Optional[str] = None
     LLM_MODEL: str = "gemini-3.1-flash-lite"
     EMBEDDING_PROVIDER: str = "gemini"

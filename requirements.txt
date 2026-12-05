@@ -4,6 +4,7 @@ pydantic>=2.6.0
 pydantic-settings>=2.2.0
 sqlalchemy>=2.0.28
 httpx>=0.27.0
+posthog~=8.0
 python-dotenv>=1.0.1
 python-multipart>=0.0.9
 pyjwt>=2.8.0

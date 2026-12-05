@@ -7,6 +7,10 @@ import {
   Cpu, CheckCircle2, AlertTriangle, RotateCcw, X
 } from 'lucide-react';
 import { apiService } from '../../services/api';
+import { isConvexEnabled } from '../../lib/backendMode';
+import { convexClient } from '../../lib/convexClient';
+import { trackEvent } from '../../lib/posthog';
+import { api } from '../../../../convex/_generated/api';
 import { ChatMessage, ChatSession, ChatCitation } from '../../types';
 import { useToast } from '../ui/ToastContainer';
 
@@ -99,8 +103,13 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
 
   const loadSessions = async () => {
     try {
-      const data = await apiService.getChatSessions();
-      setSessions(data.sessions || []);
+      if (isConvexEnabled() && convexClient) {
+        const list = await convexClient.query(api.chatSessions.listSessions, { organizationId: 'org-default', userId: 'default-user' });
+        setSessions((list || []).map((s: any) => { const iso = new Date(s.updatedAt).toISOString(); return { session_id: s._id, title: s.title, message_count: 0, last_active: iso, created_at: iso, updated_at: iso }; }));
+      } else {
+        const data = await apiService.getChatSessions();
+        setSessions(data.sessions || []);
+      }
     } catch {
       // silent fallback
     }
@@ -108,6 +117,17 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
 
   const loadSessionHistory = async (sessionId: string) => {
     try {
+      if (isConvexEnabled() && convexClient) {
+        const msgs = await convexClient.query(api.chatSessions.getSessionMessages, { sessionId: sessionId as any });
+        setMessages((msgs || []).map((m: any) => ({
+          id: m._id,
+          role: m.role === 'assistant' ? 'bot' : 'user',
+          text: m.content,
+          timestamp: new Date(m.createdAt).toISOString(),
+          sources: m.citationsJson ? JSON.parse(m.citationsJson) : [],
+        })));
+        return;
+      }
       const data = await apiService.getChatSession(sessionId);
       if (data?.history) {
         setMessages(
@@ -140,6 +160,42 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
     setLoading(true);
 
     try {
+      if (isConvexEnabled() && convexClient) {
+        let sid = activeSessionId;
+        if (!sid) {
+          sid = await convexClient.mutation(api.chatSessions.createSession, {
+            organizationId: 'org-default',
+            userId: 'default-user',
+            title: query.slice(0, 48),
+          });
+          setActiveSessionId(sid);
+          localStorage.setItem('cbos_active_session', sid);
+        }
+        const res = await convexClient.action(api.chat.sendMessage, {
+          organizationId: 'org-default',
+          userId: 'default-user',
+          message: query,
+          sessionId: sid as any,
+        });
+        setMessages((prev) => {
+          const updated = [...prev];
+          const lastIdx = updated.length - 1;
+          if (lastIdx >= 0 && updated[lastIdx].role === 'bot') {
+            updated[lastIdx] = {
+              ...updated[lastIdx],
+              text: res.answer,
+              engine: 'convex-gemini',
+              sources: (res.citations || []) as any,
+              isStreaming: false,
+            };
+          }
+          return updated;
+        });
+        trackEvent('chat_query', { backend: 'convex', citations: res.citations?.length || 0 });
+        loadSessions();
+        setLoading(false);
+        return;
+      }
       await apiService.streamChatMessage(
         { message: query, session_id: activeSessionId },
         (chunkText: string) => {
@@ -222,7 +278,10 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
 
   const handleNewChat = async () => {
     try {
-      const res = await apiService.createChatSession('New Conversation');
+      const res =
+        isConvexEnabled() && convexClient
+          ? { session_id: await convexClient.mutation(api.chatSessions.createSession, { organizationId: 'org-default', userId: 'default-user', title: 'New Conversation' }) }
+          : await apiService.createChatSession('New Conversation');
       setActiveSessionId(res.session_id);
       localStorage.setItem('cbos_active_session', res.session_id);
       setMessages([]);
@@ -257,7 +316,11 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   const handleDeleteSession = async (e: React.MouseEvent, sid: string) => {
     e.stopPropagation();
     try {
-      await apiService.deleteChatSession(sid);
+      if (isConvexEnabled() && convexClient) {
+        await convexClient.mutation(api.chatSessions.deleteSession, { sessionId: sid as any });
+      } else {
+        await apiService.deleteChatSession(sid);
+      }
       if (activeSessionId === sid) {
         setActiveSessionId(null);
         localStorage.removeItem('cbos_active_session');

@@ -11,6 +11,8 @@ import {
   Building,
 } from 'lucide-react';
 import { apiService } from '../../services/api';
+import { isConvexEnabled } from '../../lib/backendMode';
+import { authClient } from '../../lib/authClient';
 import { useToast } from '../ui/ToastContainer';
 import { UserProfile } from '../../types';
 
@@ -46,9 +48,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     setIsLoading(true);
     try {
-      const data = await apiService.login(email, password);
-      showToast(`Welcome back, ${data.user.display_name}!`, 'success');
-      onAuthSuccess(data.user);
+      if (isConvexEnabled()) {
+        const res = await authClient.signIn.email({ email, password });
+        if (res.error) throw new Error(res.error.message || 'Sign in failed');
+        const u = res.data?.user;
+        const profile = { id: u?.id || 'user', email: u?.email || email, display_name: u?.name || email, full_name: u?.name || email, role: 'owner' };
+        showToast(`Welcome back, ${profile.display_name}!`, 'success');
+        onAuthSuccess(profile as any);
+      } else {
+        const data = await apiService.login(email, password);
+        showToast(`Welcome back, ${data.user.display_name}!`, 'success');
+        onAuthSuccess(data.user);
+      }
       setShowSwitchForm(false);
       onClose();
     } catch (err: any) {
@@ -66,14 +77,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     setIsLoading(true);
     try {
-      const data = await apiService.register(
-        email,
-        password,
-        displayName,
-        orgName || `${displayName}'s Workspace`
-      );
-      showToast(`Organization created! Welcome, ${data.user.display_name}.`, 'success');
-      onAuthSuccess(data.user);
+      if (isConvexEnabled()) {
+        const res = await authClient.signUp.email({ email, password, name: displayName });
+        if (res.error) throw new Error(res.error.message || 'Registration failed');
+        const wsName = orgName || `${displayName}'s Workspace`;
+        await authClient.organization.create({ name: wsName, slug: wsName.toLowerCase().replace(/[^a-z0-9]+/g, '-') }).catch(() => {});
+        const u = res.data?.user;
+        const profile = { id: u?.id || 'user', email: u?.email || email, display_name: u?.name || displayName, full_name: u?.name || displayName, role: 'owner' };
+        showToast(`Organization created! Welcome, ${profile.display_name}.`, 'success');
+        onAuthSuccess(profile as any);
+      } else {
+        const data = await apiService.register(
+          email,
+          password,
+          displayName,
+          orgName || `${displayName}'s Workspace`
+        );
+        showToast(`Organization created! Welcome, ${data.user.display_name}.`, 'success');
+        onAuthSuccess(data.user);
+      }
       setShowSwitchForm(false);
       onClose();
     } catch (err: any) {
@@ -85,7 +107,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleLogout = async () => {
     try {
-      await apiService.logout();
+      if (isConvexEnabled()) {
+        await authClient.signOut();
+      } else {
+        await apiService.logout();
+      }
       showToast('Logged out successfully.', 'info');
       onAuthSuccess({
         id: 'anon',
