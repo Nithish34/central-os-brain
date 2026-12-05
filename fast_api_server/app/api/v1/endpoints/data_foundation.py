@@ -6,6 +6,8 @@ from app.models.document import Document, DocumentChunk
 from app.models.event import CompanyEvent
 from app.models.conflict import Conflict
 from app.models.audit import AuditLog
+from app.services.layer1_data.vector_store import VectorStoreService
+from app.services.layer1_data.knowledge_graph import KnowledgeGraphService
 
 router = APIRouter()
 
@@ -20,11 +22,10 @@ def get_data_foundation(db: Session = Depends(get_db)):
     docs_count = db.query(Document).count()
     events_count = db.query(CompanyEvent).count()
     conflicts_count = db.query(Conflict).count()
-    chunks_count = db.query(DocumentChunk).count()
     audit_count = db.query(AuditLog).count()
 
-    nodes = docs_count + events_count
-    edges = conflicts_count * 2 + events_count
+    vec_stats = VectorStoreService.get_stats(db)
+    kg_stats = KnowledgeGraphService.get_stats(db)
 
     result = {
         "postgresql": {
@@ -35,19 +36,23 @@ def get_data_foundation(db: Session = Depends(get_db)):
             "description": "Core relational data — documents, events, conflicts, audit logs",
         },
         "pgvector": {
-            "status": "active",
-            "host": "localhost:5432",
-            "embeddings": chunks_count,
-            "dimensions": 1536,
-            "index": "IVFFlat",
+            "status": vec_stats["status"],
+            "backend": vec_stats["backend"],
+            "pgvector_enabled": vec_stats["pgvector_enabled"],
+            "embeddings": vec_stats["total_embeddings"],
+            "dimensions": vec_stats["dimensions"],
+            "model": vec_stats["model"],
+            "index": "HNSW" if vec_stats["pgvector_enabled"] else "JSON Fallback",
             "description": "Vector embeddings for RAG & semantic search",
         },
         "neo4j": {
-            "status": "active",
-            "host": "bolt://localhost:7687",
-            "nodes": nodes,
-            "edges": edges,
-            "description": "Knowledge graph — document ↔ event relationships",
+            "status": kg_stats["status"],
+            "mode": kg_stats["mode"],
+            "backend": kg_stats["backend"],
+            "host": kg_stats["uri"],
+            "nodes": kg_stats["nodes"],
+            "edges": kg_stats["edges"],
+            "description": "Knowledge graph — document ↔ event ↔ conflict relationships",
         },
         "redis": {
             "status": "active",

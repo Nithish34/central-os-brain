@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 import httpx
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from app.models.document import Document
 from app.models.event import CompanyEvent
@@ -16,6 +17,8 @@ from app.models.conflict import Conflict, ConflictEvidence
 from app.models.agent import AgentProfile
 from app.core.config import settings
 from app.services.layer2_intelligence.rag_engine import RAGEngineService
+from app.services.layer1_data.vector_store import VectorStoreService
+from app.services.layer1_data.knowledge_graph import KnowledgeGraphService
 
 logger = logging.getLogger(__name__)
 
@@ -181,21 +184,39 @@ class ConflictDetectorService:
         with vector cosine similarity >= threshold (default: 0.75).
         """
         events = db.query(CompanyEvent).filter(
-            (CompanyEvent.organization_id == organization_id) | (CompanyEvent.organization_id.is_(None))
+            CompanyEvent.organization_id == organization_id
         ).all()
         docs = db.query(Document).filter(
-            (Document.organization_id == organization_id) | (Document.organization_id.is_(None))
+            Document.organization_id == organization_id
         ).all()
+        doc_by_id = {d.id: d for d in docs}
 
         candidates: List[Dict[str, Any]] = []
 
-        # 1. Compare Events vs Documents (e.g., Slack decision vs GitHub README/spec)
+        # 1. Compare Events vs Documents (top-k vector pre-filtered when chunks exist)
         for evt in events:
             evt_text = f"{evt.title} {evt.content}".strip()
             if len(evt_text) < 15:
                 continue
 
-            for doc in docs:
+            q_vec = RAGEngineService.generate_embedding(evt_text)
+            vec_hits = VectorStoreService.similarity_search(
+                db=db,
+                query_vector=q_vec,
+                organization_id=organization_id,
+                top_k=5,
+            )
+            candidate_docs = []
+            seen_doc_ids = set()
+            for hit in vec_hits:
+                d = hit.get("document")
+                if d and d.id in doc_by_id and d.id not in seen_doc_ids:
+                    seen_doc_ids.add(d.id)
+                    candidate_docs.append(d)
+            if not candidate_docs:
+                candidate_docs = docs
+
+            for doc in candidate_docs:
                 # Cross-source restriction
                 if evt.source and doc.source and evt.source.lower() == doc.source.lower():
                     continue
@@ -620,7 +641,26 @@ class ConflictDetectorService:
             updated_at=now,
         )
         db.add(conflict)
-        db.flush()
+        try:
+            with db.begin_nested():
+                db.flush()
+        except IntegrityError:
+            existing = db.query(Conflict).filter(
+                Conflict.organization_id == organization_id,
+                Conflict.dedup_hash == dedup_hash,
+            ).first()
+            if existing:
+                return existing
+            raise
+        KnowledgeGraphService.sync_conflict(
+            conflict_id=conflict.id,
+            organization_id=organization_id,
+            title=conflict.title,
+            severity=conflict.severity,
+            status=conflict.status,
+            document_id=doc_id,
+            evidence_ids=[id1, id2],
+        )
 
         # Check FK existence for events
         ev_a_event_id = None

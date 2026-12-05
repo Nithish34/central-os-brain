@@ -55,7 +55,7 @@ def trigger_conflict_detection(
     db: Session = Depends(get_db),
 ):
     ConflictDetectorService.run_cross_source_detection(db, current_user.organization_id)
-    cache_manager.invalidate_tenant(current_user.organization_id, "conflicts")
+    _invalidate_conflict_and_intel_caches(current_user.organization_id)
     conflicts = DataService.get_conflicts(db, organization_id=current_user.organization_id)
     enriched = [ConflictDetectorService.enrich_conflict(db, c) for c in conflicts]
     return {"conflicts": enriched}
@@ -118,8 +118,8 @@ def approve_conflict(
     if status_code != 200:
         raise HTTPException(status_code=status_code, detail=payload.get("error", "Error"))
 
-    # Invalidate cached conflicts so reads get fresh state
-    cache_manager.invalidate_tenant(current_user.organization_id, "conflicts")
+    # Invalidate cached conflicts and intelligence/foundation views so reads get fresh state
+    _invalidate_conflict_and_intel_caches(current_user.organization_id)
     return payload
 
 
@@ -137,14 +137,20 @@ def reject_conflict(
     if status_code != 200:
         raise HTTPException(status_code=status_code, detail=payload.get("error", "Error"))
 
-    # Invalidate cached conflicts so reads get fresh state
-    cache_manager.invalidate_tenant(current_user.organization_id, "conflicts")
+    # Invalidate cached conflicts and intelligence/foundation views so reads get fresh state
+    _invalidate_conflict_and_intel_caches(current_user.organization_id)
     return payload
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+def _invalidate_conflict_and_intel_caches(organization_id: str) -> None:
+    cache_manager.invalidate_tenant(organization_id, "conflicts")
+    cache_manager.delete("cb:cache:global:intelligence_health:all")
+    cache_manager.delete("cb:cache:global:intelligence_memory:all")
+    cache_manager.delete("cb:cache:global:data_foundation:all")
 
 def _record_timing(request: Request, label: str, t_start: float) -> None:
     """Append a Server-Timing metric to the request state for ServerTimingMiddleware."""

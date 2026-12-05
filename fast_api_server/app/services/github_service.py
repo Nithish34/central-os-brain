@@ -980,10 +980,126 @@ class GitHubRemediationService:
         db: Optional[Session] = None,
         organization_id: str = "org-default",
     ) -> Dict[str, Any]:
-        """Synchronous remediation PR generator for ActionExecutorService."""
+        """Synchronous remediation PR generator for ActionExecutorService with base-branch SHA drift check."""
         repo = target_repo or settings.GITHUB_REPO or "acme-corp/payment-service"
         path = file_path or "docs/architecture-decisions.md"
         branch_name = f"axiom/fix-docs-{conflict_id}"
+
+        token = None
+        if settings.ENABLE_LIVE_GITHUB_PRS and settings.ENVIRONMENT != "test":
+            if db is not None:
+                conn = (
+                    db.query(GitHubConnection)
+                    .filter(
+                        GitHubConnection.organization_id == organization_id,
+                        GitHubConnection.is_active.is_(True),
+                    )
+                    .first()
+                )
+                if conn and conn.access_token_encrypted:
+                    try:
+                        token = decrypt_token(conn.access_token_encrypted)
+                    except Exception:
+                        token = None
+            token = token or settings.GITHUB_TOKEN
+
+        if token and settings.ENABLE_LIVE_GITHUB_PRS and settings.ENVIRONMENT != "test":
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+            }
+            try:
+                with httpx.Client(timeout=15.0) as client:
+                    repo_resp = client.get(f"https://api.github.com/repos/{repo}", headers=headers)
+                    repo_resp.raise_for_status()
+                    default_branch = repo_resp.json().get("default_branch", "main")
+
+                    ref_resp = client.get(
+                        f"https://api.github.com/repos/{repo}/git/ref/heads/{default_branch}",
+                        headers=headers,
+                    )
+                    ref_resp.raise_for_status()
+                    base_sha = ref_resp.json()["object"]["sha"]
+
+                    # Create branch if it doesn't already exist
+                    branch_ref = client.get(
+                        f"https://api.github.com/repos/{repo}/git/ref/heads/{branch_name}",
+                        headers=headers,
+                    )
+                    if branch_ref.status_code == 404:
+                        client.post(
+                            f"https://api.github.com/repos/{repo}/git/refs",
+                            headers=headers,
+                            json={"ref": f"refs/heads/{branch_name}", "sha": base_sha},
+                        ).raise_for_status()
+
+                    # Fetch latest file SHA on branch to prevent silent overwrite on drift
+                    file_resp = client.get(
+                        f"https://api.github.com/repos/{repo}/contents/{path}?ref={branch_name}",
+                        headers=headers,
+                    )
+                    file_sha = file_resp.json().get("sha") if file_resp.status_code == 200 else None
+
+                    import base64
+                    encoded = base64.b64encode((recommended_diff or conflict_title).encode("utf-8")).decode("utf-8")
+                    put_body: Dict[str, Any] = {
+                        "message": f"docs: resolve conflict {conflict_id} ({conflict_title})",
+                        "content": encoded,
+                        "branch": branch_name,
+                    }
+                    if file_sha:
+                        put_body["sha"] = file_sha
+                    client.put(
+                        f"https://api.github.com/repos/{repo}/contents/{path}",
+                        headers=headers,
+                        json=put_body,
+                    ).raise_for_status()
+
+                    # Check if an open PR already exists for this remediation branch (idempotency on retry)
+                    owner = repo.split("/", 1)[0] if "/" in repo else ""
+                    existing_prs_resp = client.get(
+                        f"https://api.github.com/repos/{repo}/pulls",
+                        headers=headers,
+                        params={"head": f"{owner}:{branch_name}" if owner else branch_name, "state": "open"},
+                    )
+                    if existing_prs_resp.status_code == 200 and existing_prs_resp.json():
+                        existing_pr = existing_prs_resp.json()[0]
+                        return {
+                            "status": "success",
+                            "branch": branch_name,
+                            "pr_number": existing_pr.get("number"),
+                            "pr_url": existing_pr.get("html_url"),
+                            "repository": repo,
+                            "file_path": path,
+                            "base_sha": base_sha,
+                            "simulated": False,
+                        }
+
+                    pr_resp = client.post(
+                        f"https://api.github.com/repos/{repo}/pulls",
+                        headers=headers,
+                        json={
+                            "title": f"[Company Brain] {conflict_title}",
+                            "head": branch_name,
+                            "base": default_branch,
+                            "body": f"Automated remediation for conflict `{conflict_id}`.",
+                        },
+                    )
+                    if pr_resp.status_code in (200, 201):
+                        pr_data = pr_resp.json()
+                        return {
+                            "status": "success",
+                            "branch": branch_name,
+                            "pr_number": pr_data.get("number"),
+                            "pr_url": pr_data.get("html_url"),
+                            "repository": repo,
+                            "file_path": path,
+                            "base_sha": base_sha,
+                            "simulated": False,
+                        }
+            except Exception as exc:
+                logger.warning(f"[GitHubRemediationService] Live PR failed, falling back to simulated: {exc}")
+
         pr_number = 402 + (abs(hash(conflict_id)) % 500)
         simulated_url = f"https://github.com/{repo}/pull/{pr_number}"
         return {

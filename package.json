@@ -1,0 +1,20 @@
+{
+  "name": "c-brain",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "convex:dev": "convex dev",
+    "convex:deploy": "convex deploy",
+    "frontend:build": "cd frontend && npm run build"
+  },
+  "dependencies": {
+    "@convex-dev/better-auth": "^0.10.0",
+    "@supabase/supabase-js": "^2.49.0",
+    "better-auth": "^1.4.0",
+    "convex": "^1.21.0"
+  },
+  "devDependencies": {
+    "typescript": "~5.7.2"
+  }
+}

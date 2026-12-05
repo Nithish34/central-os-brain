@@ -27,9 +27,11 @@ class RetryService:
 
     @staticmethod
     def is_permanent_error(error: Exception) -> bool:
+        err_str = str(error).lower()
+        if any(tok in err_str for tok in ("429", "rate limit", "rate_limit", "too many requests", "quota")):
+            return False
         if isinstance(error, PERMANENT_ERROR_TYPES):
             return True
-        err_str = str(error).lower()
         if "invalid" in err_str or "unsupported" in err_str or "malformed" in err_str:
             return True
         return False

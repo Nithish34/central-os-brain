@@ -90,14 +90,30 @@ class Settings(BaseSettings):
     GITHUB_REDIRECT_URI: Optional[str] = None
     GITHUB_TOKEN: Optional[str] = None
     GITHUB_REPO: Optional[str] = None
+    ENABLE_LIVE_GITHUB_PRS: bool = False
     GITHUB_WEBHOOK_SECRET: Optional[str] = "github_demo_secret_2026"
     TEAMS_CLIENT_SECRET: Optional[str] = "teams_demo_secret_2026"
     GMAIL_PUBSUB_VERIFICATION_TOKEN: Optional[str] = "gmail_demo_token_2026"
+    JIRA_CLIENT_ID: Optional[str] = None
+    JIRA_CLIENT_SECRET: Optional[str] = None
+    JIRA_BASE_URL: Optional[str] = None
+    JIRA_PROJECT_KEY: str = "PLAT"
+    NOTION_CLIENT_ID: Optional[str] = None
+    NOTION_CLIENT_SECRET: Optional[str] = None
+    ENABLE_LIVE_WORKFLOW_ACTIONS: bool = False
 
-    # LLM and Legacy Optional Keys
+    # LLM, Embeddings, Vector Store & Knowledge Graph
     GEMINI_API_KEY: Optional[str] = None
     LLM_MODEL: str = "gemini-3.1-flash-lite"
-    EMBEDDING_MODEL: str = "text-embedding-3-small"
+    EMBEDDING_PROVIDER: str = "gemini"
+    EMBEDDING_MODEL: str = "gemini-embedding-001"
+    EMBEDDING_DIMENSIONS: int = 768
+    PGVECTOR_ENABLED: bool = True
+
+    NEO4J_URI: Optional[str] = None
+    NEO4J_USER: str = "neo4j"
+    NEO4J_PASSWORD: Optional[str] = None
+    NEO4J_DATABASE: str = "neo4j"
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

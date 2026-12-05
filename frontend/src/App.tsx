@@ -4,13 +4,8 @@ import { AppShell } from './components/layout/AppShell';
 import { CommandCenterView } from './components/views/CommandCenterView';
 import { ConflictInboxView } from './components/views/ConflictInboxView';
 import { ReviewedConflictsView } from './components/views/ReviewedConflictsView';
-import { IntelligenceView } from './components/views/IntelligenceView';
 import { ExploreView } from './components/views/ExploreView';
-import { PipelineView } from './components/views/PipelineView';
-import { ExecutionView } from './components/views/ExecutionView';
-import { AuditView } from './components/views/AuditView';
 import { IntegrationsView } from './components/views/IntegrationsView';
-import { OperationsView } from './components/views/OperationsView';
 import { SettingsView } from './components/views/SettingsView';
 import { HelpView } from './components/views/HelpView';
 import { ProfileView } from './components/views/ProfileView';
@@ -19,6 +14,7 @@ import { FloatingChatWidget } from './components/chat/FloatingChatWidget';
 import { AuthModal } from './components/auth/AuthModal';
 import { AuthPage } from './components/auth/AuthPage';
 import { apiService, setAuthToken } from './services/api';
+import { identifyUser, resetAnalytics, trackEvent } from './lib/posthog';
 import {
   Conflict,
   KnowledgeHealth,
@@ -135,6 +131,7 @@ export const AppContent: React.FC = () => {
   const handleNavigate = (view: string) => {
     window.location.hash = `#${view}`;
     setCurrentView(view);
+    trackEvent('view_changed', { view });
   };
 
   // Fetch all domain data
@@ -297,6 +294,7 @@ export const AppContent: React.FC = () => {
               localStorage.removeItem('cb_token');
               localStorage.removeItem('cb_user_avatar');
               setUserProfile(null);
+              resetAnalytics();
               handleNavigate('auth');
             }}
           />
@@ -324,6 +322,8 @@ export const AppContent: React.FC = () => {
         currentUser={userProfile}
         onAuthSuccess={(u) => {
           setUserProfile(u);
+          identifyUser(u);
+          trackEvent('auth_success', { view: currentView });
           handleNavigate('chat');
           refreshAll();
         }}
@@ -368,6 +368,8 @@ export const AppContent: React.FC = () => {
         currentUser={userProfile}
         onAuthSuccess={(u) => {
           setUserProfile(u);
+          identifyUser(u);
+          trackEvent('auth_success', { view: currentView });
           refreshAll();
         }}
       />

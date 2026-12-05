@@ -16,14 +16,16 @@ if str(SERVER_DIR) not in sys.path:
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-# Force test environment before importing app settings
+# Force test environment and isolated SQLite DB + isolated Redis fallback before importing app settings
 os.environ["ENVIRONMENT"] = "test"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["REDIS_URL"] = "redis://127.0.0.1:6399/0"
 os.environ["REDIS_TIMEOUT_SECONDS"] = "1"
 
 
 
 from app.core.config import settings
-from app.core.database import Base, get_db
+from app.core.database import Base, get_db, engine as app_engine
 from app.core.security import hash_password, create_access_token, generate_csrf_token
 from app.models.organization import Organization
 from app.models.user import User, UserRole
@@ -34,9 +36,14 @@ from app.models.agent import AgentProfile
 from app.models.audit import AuditLog
 from app.main import app
 
-# SQLite test engine with foreign key enforcement
+# SQLite test engine with foreign key enforcement (shared StaticPool so app_engine and test_engine share schema when needed)
+from sqlalchemy.pool import StaticPool
 TEST_DB_URL = "sqlite:///:memory:"
-test_engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+test_engine = create_engine(
+    TEST_DB_URL,
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
 
 
 @event.listens_for(test_engine, "connect")
@@ -52,8 +59,10 @@ TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
     Base.metadata.create_all(bind=test_engine)
+    Base.metadata.create_all(bind=app_engine)
     yield
     Base.metadata.drop_all(bind=test_engine)
+    Base.metadata.drop_all(bind=app_engine)
 
 
 @pytest.fixture

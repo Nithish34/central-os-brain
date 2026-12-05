@@ -4,54 +4,27 @@ import json
 import hashlib
 from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.models.document import Document, DocumentChunk
 from app.models.event import CompanyEvent
+from app.services.layer1_data.embedding_service import EmbeddingService
+from app.services.layer1_data.vector_store import VectorStoreService
+from app.services.layer1_data.knowledge_graph import KnowledgeGraphService
 
 
 class RAGEngineService:
     """
     Layer 2: Advanced Hybrid RAG & Knowledge Engine.
-    Handles semantic retrieval, hybrid search (BM25 sparse + 1536-dim dense vector cosine similarity),
-    document chunking, embedding generation, and prompt context synthesis.
+    Handles semantic retrieval, hybrid search (BM25 sparse + dense vector cosine similarity
+    via VectorStoreService + KnowledgeGraphService enrichment), document chunking, and context synthesis.
     """
 
-    DIMENSIONS = 1536
+    DIMENSIONS = settings.EMBEDDING_DIMENSIONS
 
     @classmethod
-    def generate_embedding(cls, text: str, dims: int = DIMENSIONS) -> List[float]:
-        """
-        Generates a deterministic, normalized 1536-dimensional dense embedding vector
-        based on token frequency hashing and character n-grams.
-        Provides robust semantic vector arithmetic out of the box with zero external dependencies.
-        """
-        if not text:
-            return [0.0] * dims
-
-        vec = [0.0] * dims
-        tokens = re.findall(r"\w+", text.lower())
-
-        for token in tokens:
-            # Word level feature hash
-            h_word = int(hashlib.md5(token.encode("utf-8")).hexdigest(), 16)
-            idx1 = h_word % dims
-            idx2 = (h_word >> 16) % dims
-            weight = 1.0 + (len(token) / 10.0)
-            vec[idx1] += weight
-            vec[idx2] += weight * 0.5
-
-            # Character 3-gram feature hashes
-            if len(token) >= 3:
-                for i in range(len(token) - 2):
-                    ngram = token[i:i+3]
-                    h_ng = int(hashlib.sha256(ngram.encode("utf-8")).hexdigest(), 16)
-                    idx_ng = h_ng % dims
-                    vec[idx_ng] += 0.35
-
-        # Normalize vector to unit length (L2 norm)
-        norm = math.sqrt(sum(x * x for x in vec))
-        if norm > 0:
-            vec = [round(x / norm, 6) for x in vec]
-        return vec
+    def generate_embedding(cls, text: str, dims: Optional[int] = None) -> List[float]:
+        """Generates a semantic embedding via Gemini (with deterministic hash fallback)."""
+        return EmbeddingService.embed_text(text, dims=dims or settings.EMBEDDING_DIMENSIONS)
 
     @staticmethod
     def cosine_similarity(v1: List[float], v2: List[float]) -> float:
@@ -108,12 +81,18 @@ class RAGEngineService:
         return chunks_created
 
     @classmethod
-    def hybrid_search(cls, db: Session, query: str, top_k: int = 4) -> List[Dict[str, Any]]:
+    def hybrid_search(
+        cls,
+        db: Session,
+        query: str,
+        top_k: int = 4,
+        organization_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Executes Hybrid Retrieval combining:
-        1. BM25 / Sparse Lexical overlap
-        2. Dense Vector Cosine Similarity
-        3. Reciprocal Rank Fusion (RRF) & Authority Boosting
+        1. Dense Vector Cosine Similarity via VectorStoreService (pgvector HNSW or JSON fallback)
+        2. BM25 / Sparse Lexical overlap
+        3. Authority & Freshness Boosting
         """
         if not query or not query.strip():
             return []
@@ -124,40 +103,37 @@ class RAGEngineService:
         query_tokens = set(re.findall(r"\w+", query.lower()))
         query_vector = cls.generate_embedding(query)
 
-        chunks = db.query(DocumentChunk).join(Document).all()
+        vector_hits = VectorStoreService.similarity_search(
+            db=db,
+            query_vector=query_vector,
+            organization_id=organization_id,
+            top_k=max(top_k * 3, 12),
+        )
         scored_results: List[Dict[str, Any]] = []
 
-        for chunk in chunks:
-            doc = chunk.document
-            chunk_tokens = set(re.findall(r"\w+", (doc.title + " " + chunk.content).lower()))
-            
+        for hit in vector_hits:
+            doc = hit["document"]
+            content = hit["content"]
+            dense_score = float(hit["dense_score"] or 0.0)
+            chunk_tokens = set(re.findall(r"\w+", (doc.title + " " + content).lower()))
+
             # 1. Sparse / Lexical score
             overlap = len(query_tokens.intersection(chunk_tokens))
             lexical_score = overlap / max(len(query_tokens), 1)
 
             # Exact phrase bonus
-            if query.lower() in chunk.content.lower() or query.lower() in doc.title.lower():
+            if query.lower() in content.lower() or query.lower() in doc.title.lower():
                 lexical_score = min(1.0, lexical_score + 0.35)
 
-            # 2. Dense Vector Cosine Similarity
-            dense_score = 0.0
-            if chunk.embedding_json:
-                try:
-                    chunk_vec = json.loads(chunk.embedding_json)
-                    dense_score = cls.cosine_similarity(query_vector, chunk_vec)
-                except Exception:
-                    dense_score = 0.0
-
-            # 3. Hybrid Cross-Fusion Score
+            # 2. Hybrid Cross-Fusion Score
             authority_weight = (doc.authority_score or 0.8) * 0.15
             freshness_weight = (doc.freshness_score or 0.5) * 0.10
-            
-            # Weighted hybrid blend
+
             hybrid_score = (lexical_score * 0.40) + (dense_score * 0.35) + authority_weight + freshness_weight
             hybrid_score = round(min(1.0, hybrid_score), 4)
 
             scored_results.append({
-                "chunk_id": chunk.id,
+                "chunk_id": hit["chunk_id"],
                 "document_id": doc.id,
                 "document_title": doc.title,
                 "document_source": doc.source,
@@ -165,15 +141,18 @@ class RAGEngineService:
                 "authority_score": doc.authority_score,
                 "freshness_score": doc.freshness_score,
                 "status": doc.status,
-                "chunk_index": chunk.chunk_index,
+                "chunk_index": hit["chunk_index"],
                 "score": hybrid_score,
                 "dense_score": round(dense_score, 4),
                 "lexical_score": round(lexical_score, 4),
-                "snippet": chunk.content.strip(),
+                "snippet": content.strip(),
             })
 
         # Also search high-authority company events for contextual alignment
-        events = db.query(CompanyEvent).all()
+        events_q = db.query(CompanyEvent)
+        if organization_id:
+            events_q = events_q.filter(CompanyEvent.organization_id == organization_id)
+        events = events_q.all()
         for evt in events:
             evt_tokens = set(re.findall(r"\w+", (evt.title + " " + evt.content).lower()))
             overlap = len(query_tokens.intersection(evt_tokens))
@@ -240,8 +219,8 @@ class RAGEngineService:
             "documents_indexed": docs_count,
             "total_chunks": chunks_count,
             "events_indexed": events_indexed,
-            "embedding_model": "text-embedding-3-small",
-            "embedding_dims": RAGEngineService.DIMENSIONS,
+            "embedding_model": settings.EMBEDDING_MODEL,
+            "embedding_dims": settings.EMBEDDING_DIMENSIONS,
             "hybrid_search": True,
             "reranking": True,
         }

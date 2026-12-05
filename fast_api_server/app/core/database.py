@@ -1,15 +1,15 @@
 from typing import Generator
 from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from app.core.config import settings
 
 # Engine configuration with connection pooling
 if settings.DATABASE_URL.startswith("sqlite"):
-    engine = create_engine(
-        settings.DATABASE_URL,
-        connect_args={"check_same_thread": False},
-        echo=False,
-    )
+    sqlite_kwargs = {"connect_args": {"check_same_thread": False}, "echo": False}
+    if settings.DATABASE_URL == "sqlite:///:memory:":
+        sqlite_kwargs["poolclass"] = StaticPool
+    engine = create_engine(settings.DATABASE_URL, **sqlite_kwargs)
 else:
     engine = create_engine(
         settings.DATABASE_URL,

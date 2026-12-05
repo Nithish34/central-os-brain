@@ -10,6 +10,9 @@ from app.workers.base import BaseWorker
 from app.models.event import CompanyEvent
 from app.models.document import Document, DocumentChunk
 from app.services.tenant_repository import TenantScopedRepository
+from app.services.layer1_data.embedding_service import EmbeddingService
+from app.services.layer1_data.vector_store import VectorStoreService
+from app.services.layer1_data.knowledge_graph import KnowledgeGraphService
 
 logger = logging.getLogger(__name__)
 
@@ -126,8 +129,7 @@ class KnowledgeWorker(BaseWorker):
                 DocumentChunk.id == chunk_id,
             ).first()
 
-            # Deterministic mock embedding vector
-            mock_embedding = [0.01 * ((idx + j) % 10) for j in range(16)]
+            embedding_vec = EmbeddingService.embed_text(f"{title}\n{chunk_text}")
 
             if not existing_chunk:
                 new_chunk = DocumentChunk(
@@ -136,15 +138,33 @@ class KnowledgeWorker(BaseWorker):
                     document_id=doc_id,
                     chunk_index=idx,
                     content=chunk_text,
-                    embedding_json=json.dumps(mock_embedding),
+                    embedding_json=json.dumps(embedding_vec),
                     token_count=len(chunk_text.split()),
                 )
                 db.add(new_chunk)
+                db.flush()
+                VectorStoreService.upsert_chunk_embedding(db, new_chunk, embedding_vec)
             else:
                 existing_chunk.content = chunk_text
-                existing_chunk.embedding_json = json.dumps(mock_embedding)
+                VectorStoreService.upsert_chunk_embedding(db, existing_chunk, embedding_vec)
 
         db.commit()
+        KnowledgeGraphService.sync_document(
+            doc_id=document.id,
+            organization_id=event.organization_id,
+            title=document.title,
+            source=document.source,
+            owner=document.owner,
+            status=document.status,
+        )
+        KnowledgeGraphService.sync_event(
+            event_id=company_event.id,
+            organization_id=event.organization_id,
+            title=company_event.title,
+            source=company_event.source,
+            author=company_event.author,
+            document_id=document.id,
+        )
         logger.info(
-            f"[KnowledgeWorker] Upserted event {event.event_id} with {len(raw_chunks)} deterministic chunks (run={run_id})"
+            f"[KnowledgeWorker] Upserted event {event.event_id} with {len(raw_chunks)} semantic chunks (run={run_id})"
         )

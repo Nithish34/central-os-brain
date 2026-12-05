@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 import json
 from datetime import datetime, timezone
@@ -99,6 +100,12 @@ class EventNormalizer:
             except ValueError:
                 pass
 
+        if canonical.sourceEventId:
+            idem_key = f"{canonical.source.lower()}:{canonical.sourceEventId}"
+        else:
+            digest = hashlib.sha256(f"{canonical.content.title or ''}:{text_content}".encode("utf-8")).hexdigest()[:24]
+            idem_key = f"{canonical.source.lower()}:{digest}"
+
         canonical_event = CanonicalEvent(
             event_id=canonical.eventId,
             organization_id=canonical.organizationId,
@@ -123,21 +130,23 @@ class EventNormalizer:
                 "summary": canonical.content.summary or "",
             },
             correlation_id=canonical.correlationId,
-            idempotency_key=f"{canonical.source.lower()}:{canonical.sourceEventId}:{canonical.eventId}",
+            idempotency_key=idem_key,
             metadata=canonical.metadata or {},
         )
 
-        EventIngestionService.ingest_event(db, canonical_event)
+        existing_or_new, is_new, _ = EventIngestionService.ingest_event(db, canonical_event)
         worker_runner.process_all_pending(db)
 
         db_event = (
             db.query(CompanyEvent)
             .filter(
                 CompanyEvent.organization_id == canonical.organizationId,
-                CompanyEvent.provider_event_id == canonical_event.event_id,
+                CompanyEvent.provider_event_id == existing_or_new.id,
             )
             .first()
         )
+        if not is_new and db_event:
+            return db_event
         if not db_event:
             db_event = CompanyEvent(
                 id=canonical.eventId,

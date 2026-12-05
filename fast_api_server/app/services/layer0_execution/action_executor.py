@@ -6,8 +6,16 @@ from app.models.document import Document
 from app.models.event import CompanyEvent
 from app.models.workflow import WorkflowAction
 from app.models.audit import AuditLog
+from app.models.event_outbox import EventOutbox
+from app.core.config import settings
+from app.events.factory import create_canonical_event, generate_outbox_id
+from app.events.schemas import ActorInfo, SourceInfo
 from app.services.layer2_intelligence.conflict_detector import ConflictDetectorService
 from app.services.github_service import GitHubRemediationService
+from app.services.layer0_execution.integrations_executor import (
+    JiraActionService,
+    SlackNotificationService,
+)
 
 
 class ActionExecutorService:
@@ -17,7 +25,7 @@ class ActionExecutorService:
     """
 
     @staticmethod
-    def create_workflows(db: Session, conflict: Conflict) -> List[WorkflowAction]:
+    def create_workflows(db: Session, conflict: Conflict, commit: bool = True) -> List[WorkflowAction]:
         created_at = datetime.now(timezone.utc)
         org_id = conflict.organization_id or "org-default"
 
@@ -53,6 +61,88 @@ class ActionExecutorService:
         pr_url = remediation.get("pr_url", f"https://github.com/{target_repo or 'acme-corp/payment-service'}/pull/402")
         branch_name = remediation.get("branch", f"axiom/fix-docs-{conflict.id}")
 
+        # If live PRs are enabled but the live API call fell back to simulated, enqueue an outbox retry
+        if settings.ENABLE_LIVE_GITHUB_PRS and remediation.get("simulated") and settings.ENVIRONMENT != "test":
+            retry_event = create_canonical_event(
+                organization_id=org_id,
+                provider="github",
+                event_type="remediation.pr.requested",
+                actor=ActorInfo(id="action-executor", display_name="ActionExecutorService"),
+                source=SourceInfo(provider="github", repository_id=target_repo),
+                occurred_at=created_at,
+                payload={
+                    "conflict_id": conflict.id,
+                    "title": conflict.title,
+                    "target_repo": target_repo,
+                    "file_path": file_path,
+                    "branch": branch_name,
+                },
+                external_event_id=f"remediation-{conflict.id}",
+            )
+            db.add(
+                EventOutbox(
+                    id=generate_outbox_id(),
+                    organization_id=org_id,
+                    event_id=retry_event.event_id,
+                    run_id="run_remediation",
+                    topic="company_brain:events",
+                    payload_json=retry_event.model_dump_json(),
+                    status="PENDING",
+                    attempts=0,
+                )
+            )
+
+        jira_res = JiraActionService.create_issue_sync(
+            conflict_id=conflict.id,
+            summary=conflict.title,
+            description=f"Review and operationalize: {conflict.title}\n\n{conflict.recommended_update}",
+            owner=conflict.owner or "Engineering",
+            db=db,
+            organization_id=org_id,
+        )
+        slack_res = SlackNotificationService.notify_owner_sync(
+            conflict_id=conflict.id,
+            title=conflict.title,
+            owner=conflict.owner or "Engineering",
+            recommended_update=conflict.recommended_update or "",
+            db=db,
+            organization_id=org_id,
+        )
+
+        if settings.ENABLE_LIVE_WORKFLOW_ACTIONS and settings.ENVIRONMENT != "test":
+            for ev_type, res_obj, prov in (
+                ("workflow.jira.requested", jira_res, "jira"),
+                ("workflow.slack.requested", slack_res, "slack"),
+            ):
+                if res_obj.get("simulated"):
+                    wf_ev = create_canonical_event(
+                        organization_id=org_id,
+                        provider=prov,
+                        event_type=ev_type,
+                        actor=ActorInfo(id="action-executor", display_name="ActionExecutorService"),
+                        source=SourceInfo(provider=prov),
+                        occurred_at=created_at,
+                        payload={
+                            "conflict_id": conflict.id,
+                            "title": conflict.title,
+                            "owner": conflict.owner,
+                            "recommended_update": conflict.recommended_update,
+                        },
+                        external_event_id=f"{ev_type}-{conflict.id}",
+                    )
+                    db.add(
+                        EventOutbox(
+                            id=generate_outbox_id(),
+                            organization_id=org_id,
+                            event_id=wf_ev.event_id,
+                            run_id="run_remediation",
+                            topic="company_brain:events",
+                            payload_json=wf_ev.model_dump_json(),
+                            status="PENDING",
+                            attempts=0,
+                        )
+                    )
+
         actions_data = [
             {
                 "id": f"wf-{conflict.id}-riskcheck",
@@ -82,8 +172,8 @@ class ActionExecutorService:
                 "conflict_id": conflict.id,
                 "layer": "Layer 0 — Execution",
                 "tool": "Jira",
-                "title": f"Task created for {conflict.owner}",
-                "description": f"Review and operationalize: {conflict.title}",
+                "title": f"Task created ({jira_res.get('issue_key', 'JIRA')}) for {conflict.owner}",
+                "description": f"Review and operationalize: {conflict.title} ({jira_res.get('issue_url', '')})",
                 "status": "completed",
                 "created_at": created_at,
             },
@@ -94,7 +184,7 @@ class ActionExecutorService:
                 "layer": "Layer 0 — Execution",
                 "tool": "Slack",
                 "title": "Owner notified via Slack",
-                "description": f"{conflict.owner} was notified with evidence and recommended next steps.",
+                "description": f"{conflict.owner} was notified ({slack_res.get('channel', 'slack')}) with evidence and recommended next steps.",
                 "status": "completed",
                 "created_at": created_at,
             },
@@ -124,11 +214,12 @@ class ActionExecutorService:
                 existing.status = "completed"
                 created_objs.append(existing)
 
-        db.commit()
+        if commit:
+            db.commit()
         return created_objs
 
     @staticmethod
-    def log_audit(db: Session, conflict: Conflict, action: str, reason: str = "") -> AuditLog:
+    def log_audit(db: Session, conflict: Conflict, action: str, reason: str = "", commit: bool = True) -> AuditLog:
         audit_count = db.query(AuditLog).count()
         org_id = conflict.organization_id or "org-default"
         entry = AuditLog(
@@ -146,8 +237,9 @@ class ActionExecutorService:
             layer="Layer 0 — Execution"
         )
         db.add(entry)
-        db.commit()
-        db.refresh(entry)
+        if commit:
+            db.commit()
+            db.refresh(entry)
         return entry
 
 
@@ -158,18 +250,70 @@ class ActionExecutorService:
             return 404, {"error": "Conflict not found"}
 
         if action == "approve":
-            conflict.status = "approved"
-            conflict.resolved_by = reason or "System Administrator"
-            conflict.resolved_at = datetime.now(timezone.utc)
-            document = db.query(Document).filter(Document.id == conflict.document_id).first()
-            if document:
-                document.content = conflict.recommended_update
-                document.freshness_score = 0.97
-                document.status = "healthy"
+            # Idempotency guard for duplicate approval clicks
+            if (conflict.status or "").lower() == "approved":
+                existing_workflows = (
+                    db.query(WorkflowAction)
+                    .filter(WorkflowAction.conflict_id == conflict.id)
+                    .all()
+                )
+                latest_audit = (
+                    db.query(AuditLog)
+                    .filter(AuditLog.target == conflict.id)
+                    .order_by(AuditLog.timestamp.desc())
+                    .first()
+                )
+                enriched = ConflictDetectorService.enrich_conflict(db, conflict)
+                wf_dicts = [
+                    {
+                        "id": w.id,
+                        "conflict_id": w.conflict_id,
+                        "layer": w.layer,
+                        "tool": w.tool,
+                        "title": w.title,
+                        "description": w.description,
+                        "status": w.status,
+                        "created_at": w.created_at.isoformat() if hasattr(w.created_at, "isoformat") else str(w.created_at),
+                    }
+                    for w in existing_workflows
+                ]
+                audit_dict = (
+                    {
+                        "id": latest_audit.id,
+                        "conflict_id": getattr(latest_audit, "target", conflict.id),
+                        "actor": latest_audit.actor,
+                        "action": latest_audit.action,
+                        "title": latest_audit.title,
+                        "reason": latest_audit.reason,
+                        "timestamp": latest_audit.timestamp.isoformat() if hasattr(latest_audit.timestamp, "isoformat") else str(latest_audit.timestamp),
+                        "evidence_count": latest_audit.evidence_count,
+                        "detected_by": latest_audit.detected_by,
+                        "risk_level": latest_audit.risk_level,
+                        "layer": latest_audit.layer,
+                    }
+                    if latest_audit
+                    else {}
+                )
+                return 200, {"conflict": enriched, "workflows": wf_dicts, "audit": audit_dict}
 
-            db.commit()
-            workflows = ActionExecutorService.create_workflows(db, conflict)
-            audit = ActionExecutorService.log_audit(db, conflict, "approved", reason)
+            try:
+                conflict.status = "approved"
+                conflict.resolved_by = reason or "System Administrator"
+                conflict.resolved_at = datetime.now(timezone.utc)
+                document = db.query(Document).filter(Document.id == conflict.document_id).first()
+                if document:
+                    document.content = conflict.recommended_update
+                    document.freshness_score = 0.97
+                    document.status = "healthy"
+
+                workflows = ActionExecutorService.create_workflows(db, conflict, commit=False)
+                audit = ActionExecutorService.log_audit(db, conflict, "approved", reason, commit=False)
+                db.commit()
+                db.refresh(audit)
+            except Exception:
+                db.rollback()
+                raise
+
             enriched = ConflictDetectorService.enrich_conflict(db, conflict)
 
             wf_dicts = [
