@@ -29,6 +29,7 @@ from app.auth.service import (
 from app.auth.dependencies import (
     get_current_user,
     get_tenant_repo,
+    identify_posthog_user,
     require_role,
 )
 from app.services.tenant_repository import TenantScopedRepository
@@ -65,7 +66,12 @@ def clear_auth_cookies(response: Response) -> None:
 
 
 @router.post("/register", response_model=AuthResponse, summary="Register new organization and owner account")
-def register(request: RegisterRequest, response: Response, db: Session = Depends(get_db)):
+def register(
+    request: RegisterRequest,
+    response: Response,
+    http_request: Request,
+    db: Session = Depends(get_db),
+):
     org, user = AuthService.register_organization_and_owner(
         db=db,
         email=request.email,
@@ -74,6 +80,11 @@ def register(request: RegisterRequest, response: Response, db: Session = Depends
         org_name=request.organization_name,
         org_slug=request.organization_slug,
     )
+
+    identify_posthog_user(http_request, user)
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture("user_registered", properties={"signup_method": "password"})
 
     token = create_access_token({
         "sub": user.id,
@@ -94,7 +105,12 @@ def register(request: RegisterRequest, response: Response, db: Session = Depends
 
 
 @router.post("/login", response_model=AuthResponse, summary="Authenticate user with email and password")
-def login(request: LoginRequest, response: Response, db: Session = Depends(get_db)):
+def login(
+    request: LoginRequest,
+    response: Response,
+    http_request: Request,
+    db: Session = Depends(get_db),
+):
     user = AuthService.authenticate_user(
         db=db,
         email=request.email,
@@ -107,6 +123,11 @@ def login(request: LoginRequest, response: Response, db: Session = Depends(get_d
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
+
+    identify_posthog_user(http_request, user)
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture("user_logged_in", properties={"login_method": "password"})
 
     token = create_access_token({
         "sub": user.id,
@@ -136,7 +157,15 @@ def login(request: LoginRequest, response: Response, db: Session = Depends(get_d
 
 
 @router.post("/logout", summary="Logout current user and clear cookies")
-def logout(response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def logout(
+    response: Response,
+    http_request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture("user_logged_out")
     clear_auth_cookies(response)
     repo = TenantScopedRepository(db, current_user.organization_id, current_user.id, current_user.full_name)
     repo.log_audit(
@@ -265,6 +294,13 @@ async def oauth_callback(
             detail=str(ve),
         )
 
+    identify_posthog_user(request, user)
+    posthog_client = getattr(request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture(
+            "oauth_login_completed", properties={"provider": provider_lower}
+        )
+
     token = create_access_token({
         "sub": user.id,
         "org_id": user.organization_id,
@@ -297,6 +333,7 @@ async def oauth_callback(
 async def verify_google_credential(
     request: GoogleAuthRequest,
     response: Response,
+    http_request: Request,
     db: Session = Depends(get_db),
 ):
     try:
@@ -323,6 +360,13 @@ async def verify_google_credential(
         full_name=userinfo.get("name", email.split("@")[0]),
     )
 
+    identify_posthog_user(http_request, user)
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture(
+            "oauth_login_completed", properties={"provider": "google"}
+        )
+
     token = create_access_token({
         "sub": user.id,
         "org_id": user.organization_id,
@@ -345,6 +389,7 @@ async def verify_google_credential(
 def update_user_role(
     user_id: str,
     request: RoleUpdateRequest,
+    http_request: Request,
     current_user: User = Depends(require_role(UserRole.ADMIN.value)),
     tenant_repo: TenantScopedRepository = Depends(get_tenant_repo),
 ):
@@ -371,5 +416,12 @@ def update_user_role(
         reason=f"Role updated by {current_user.email}",
         risk_level="HIGH" if request.role in ("owner", "admin") else "MEDIUM",
     )
+
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture(
+            "user_role_updated",
+            properties={"previous_role": old_role, "new_role": request.role},
+        )
 
     return AuthService.user_to_response(target_user)

@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     APP_NAME: str = "Company Brain OS"
     API_V1_STR: str = "/api/v1"
 
+    # PostHog analytics (optional so unconfigured environments still boot)
+    POSTHOG_PROJECT_TOKEN: Optional[str] = None
+    POSTHOG_HOST: Optional[str] = None
+
     # Database (PostgreSQL default)
     DATABASE_URL: str = "postgresql://postgres:postgrespassword@localhost:5432/company_brain"
     DB_POOL_SIZE: int = 10

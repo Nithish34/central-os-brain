@@ -1,6 +1,7 @@
 import json
 import re
 import asyncio
+import time
 import httpx
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple, AsyncGenerator
@@ -15,6 +16,7 @@ from app.models.agent import AgentProfile
 from app.models.github_connection import GitHubConnection
 from app.services.layer0_execution.action_executor import ActionExecutorService
 from app.services.layer2_intelligence.rag_engine import RAGEngineService
+from app.core.ai_observability import capture_generation
 
 
 def _pct(val: Any) -> int:
@@ -349,12 +351,23 @@ Live System Telemetry: {open_count} Open Conflicts | {approved_count} Approved C
             }
         }
 
+        ai_input = [{"role": "system", "content": system_ctx}]
+        ai_input.extend(
+            {
+                "role": "assistant" if turn["role"] == "model" else "user",
+                "content": "".join(part.get("text", "") for part in turn["parts"]),
+            }
+            for turn in contents
+        )
+
         last_err = None
         async with httpx.AsyncClient(timeout=22.0) as client:
             for target in candidates:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{target}:generateContent?key={api_key}"
+                started_at = time.perf_counter()
                 try:
                     res = await client.post(url, json=payload)
+                    latency = time.perf_counter() - started_at
                     if res.status_code == 200:
                         data = res.json()
                         candidates_list = data.get("candidates") or []
@@ -362,9 +375,40 @@ Live System Telemetry: {open_count} Open Conflicts | {approved_count} Approved C
                             parts = candidates_list[0].get("content", {}).get("parts", [])
                             text = "".join(p.get("text", "") for p in parts).strip()
                             if text:
+                                usage = data.get("usageMetadata") or {}
+                                capture_generation(
+                                    model=target,
+                                    input_messages=ai_input,
+                                    output_text=text,
+                                    latency=latency,
+                                    http_status=res.status_code,
+                                    input_tokens=usage.get("promptTokenCount"),
+                                    output_tokens=usage.get("candidatesTokenCount"),
+                                    temperature=0.25,
+                                    max_tokens=1800,
+                                )
                                 return text, target
+                    capture_generation(
+                        model=target,
+                        input_messages=ai_input,
+                        output_text=None,
+                        latency=latency,
+                        http_status=res.status_code,
+                        error=f"HTTP {res.status_code}",
+                        temperature=0.25,
+                        max_tokens=1800,
+                    )
                     last_err = f"HTTP {res.status_code} on {target}: {res.text[:200]}"
                 except Exception as req_exc:
+                    capture_generation(
+                        model=target,
+                        input_messages=ai_input,
+                        output_text=None,
+                        latency=time.perf_counter() - started_at,
+                        error=type(req_exc).__name__,
+                        temperature=0.25,
+                        max_tokens=1800,
+                    )
                     last_err = f"Request error on {target}: {req_exc}"
 
         raise RuntimeError(last_err or "All Gemini model candidates failed.")

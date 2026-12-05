@@ -3,6 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Body, Request
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.ai_observability import ai_observability_context
 from app.core.caching import cache_manager, build_cache_key
 from app.models.user import User, UserRole
 from app.auth.dependencies import get_current_user, require_role
@@ -36,8 +37,14 @@ def get_conflicts(
         return cached
 
     t_db = time.perf_counter()
+    posthog_client = getattr(request.app.state, "posthog", None)
     try:
-        ConflictDetectorService.run_cross_source_detection(db, current_user.organization_id)
+        with ai_observability_context(
+            posthog_client,
+            session_id=None,
+            distinct_id=str(current_user.id),
+        ):
+            ConflictDetectorService.run_cross_source_detection(db, current_user.organization_id)
     except Exception as e:
         pass
     conflicts = DataService.get_conflicts(db, status=status, organization_id=current_user.organization_id)
@@ -51,13 +58,24 @@ def get_conflicts(
 
 @router.post("/detect", response_model=ConflictsListResponse, summary="Trigger real-time cross-source conflict detection")
 def trigger_conflict_detection(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    ConflictDetectorService.run_cross_source_detection(db, current_user.organization_id)
+    posthog_client = getattr(request.app.state, "posthog", None)
+    with ai_observability_context(
+        posthog_client,
+        session_id=None,
+        distinct_id=str(current_user.id),
+    ):
+        ConflictDetectorService.run_cross_source_detection(db, current_user.organization_id)
     _invalidate_conflict_and_intel_caches(current_user.organization_id)
     conflicts = DataService.get_conflicts(db, organization_id=current_user.organization_id)
     enriched = [ConflictDetectorService.enrich_conflict(db, c) for c in conflicts]
+    if posthog_client:
+        posthog_client.capture(
+            "conflict_detection_triggered", properties={"conflict_count": len(enriched)}
+        )
     return {"conflicts": enriched}
 
 
@@ -107,6 +125,7 @@ def evaluate_conflict_risk(
 @router.post("/{conflict_id}/approve", summary="Approve conflict update within organization")
 def approve_conflict(
     conflict_id: str,
+    request: Request,
     body: ConflictApprovalRequest = Body(default=ConflictApprovalRequest()),
     current_user: User = Depends(require_role(UserRole.MANAGER.value)),
     db: Session = Depends(get_db),
@@ -120,12 +139,18 @@ def approve_conflict(
 
     # Invalidate cached conflicts and intelligence/foundation views so reads get fresh state
     _invalidate_conflict_and_intel_caches(current_user.organization_id)
+    posthog_client = getattr(request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture(
+            "conflict_resolution_applied", properties={"resolution": "approved"}
+        )
     return payload
 
 
 @router.post("/{conflict_id}/reject", summary="Reject conflict update within organization")
 def reject_conflict(
     conflict_id: str,
+    request: Request,
     body: ConflictRejectionRequest = Body(default=ConflictRejectionRequest()),
     current_user: User = Depends(require_role(UserRole.MANAGER.value)),
     db: Session = Depends(get_db),
@@ -139,6 +164,11 @@ def reject_conflict(
 
     # Invalidate cached conflicts and intelligence/foundation views so reads get fresh state
     _invalidate_conflict_and_intel_caches(current_user.organization_id)
+    posthog_client = getattr(request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture(
+            "conflict_resolution_applied", properties={"resolution": "rejected"}
+        )
     return payload
 
 

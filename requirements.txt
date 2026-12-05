@@ -13,5 +13,9 @@ redis>=5.0.0
 neo4j>=5.18.0
 slack-sdk>=3.27.0
 numpy>=1.26.0
+posthog>=8,<9
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-exporter-otlp
 pytest>=8.0.0
 
