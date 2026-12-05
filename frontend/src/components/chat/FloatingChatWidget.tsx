@@ -3,7 +3,7 @@ import { MessageSquare, X, Send, Sparkles, Maximize2, BookOpen } from 'lucide-re
 import { apiService } from '../../services/api';
 import { isConvexEnabled } from '../../lib/backendMode';
 import { convexClient } from '../../lib/convexClient';
-import { api } from '../../../../convex/_generated/api';
+import { convexApi as api } from '../../lib/convexApi';
 import { ChatMessage, ChatCitation } from '../../types';
 
 interface FloatingChatWidgetProps {

@@ -37,7 +37,7 @@ import { apiService } from '../../services/api';
 import { isConvexEnabled } from '../../lib/backendMode';
 import { convexClient } from '../../lib/convexClient';
 import { trackEvent } from '../../lib/posthog';
-import { api } from '../../../../convex/_generated/api';
+import { convexApi as api } from '../../lib/convexApi';
 import { useToast } from '../ui/ToastContainer';
 import { ConfidenceMeter } from '../ui/ConfidenceMeter';
 

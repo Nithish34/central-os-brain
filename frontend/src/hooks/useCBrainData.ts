@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery, useMutation, useAction } from 'convex/react';
-import { api } from '../../../convex/_generated/api';
+import { convexApi as api } from '../lib/convexApi';
 import { authClient } from '../lib/authClient';
 import type {
   Conflict,

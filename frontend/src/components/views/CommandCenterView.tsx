@@ -10,7 +10,7 @@ import { apiService } from '../../services/api';
 import { isConvexEnabled } from '../../lib/backendMode';
 import { convexClient } from '../../lib/convexClient';
 import { trackEvent } from '../../lib/posthog';
-import { api } from '../../../../convex/_generated/api';
+import { convexApi as api } from '../../lib/convexApi';
 import { ChatMessage, ChatSession, ChatCitation } from '../../types';
 import { useToast } from '../ui/ToastContainer';
 
@@ -168,8 +168,10 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             userId: 'default-user',
             title: query.slice(0, 48),
           });
-          setActiveSessionId(sid);
-          localStorage.setItem('cbos_active_session', sid);
+          if (sid) {
+            setActiveSessionId(sid);
+            localStorage.setItem('cbos_active_session', sid);
+          }
         }
         const res = await convexClient.action(api.chat.sendMessage, {
           organizationId: 'org-default',

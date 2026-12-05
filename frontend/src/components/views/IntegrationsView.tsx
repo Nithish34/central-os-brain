@@ -1,6 +1,6 @@
 import { isConvexEnabled } from '../../lib/backendMode';
 import { convexClient } from '../../lib/convexClient';
-import { api } from '../../../../convex/_generated/api';
+import { convexApi as api } from '../../lib/convexApi';
 import React, { useState, useEffect } from 'react';
 import {
   RefreshCw, Zap, Lock, Copy, Check, Send, X, Sliders,
