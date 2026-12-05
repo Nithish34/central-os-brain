@@ -8,6 +8,7 @@ from app.events.schemas import CanonicalEvent, StreamEventEnvelope
 from app.events.bus import RedisEventBus, event_bus
 from app.events.processing import EventProcessingManager
 from app.events.retry import RetryService
+from app.core.ai_observability import ai_observability_context
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class BaseWorker(abc.ABC):
         self.consumer_group = consumer_group
         self.worker_id = worker_id or f"{consumer_group}-{uuid.uuid4().hex[:6]}"
         self.bus = bus or event_bus
+        self.posthog_client = None
 
     @abc.abstractmethod
     def process_event(self, event: CanonicalEvent, run_id: str, db: Session) -> None:
@@ -64,7 +66,8 @@ class BaseWorker(abc.ABC):
 
         # 2. Business Execution
         try:
-            self.process_event(event=event, run_id=run_id, db=db)
+            with ai_observability_context(self.posthog_client, session_id=None):
+                self.process_event(event=event, run_id=run_id, db=db)
 
             # 3. Mark DB State Completed
             EventProcessingManager.mark_completed(db, state)

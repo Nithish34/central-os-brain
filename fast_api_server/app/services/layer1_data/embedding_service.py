@@ -2,10 +2,12 @@ import hashlib
 import logging
 import math
 import re
+import time
 from typing import List, Optional
 import httpx
 
 from app.core.config import settings
+from app.core.ai_observability import capture_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -64,14 +66,27 @@ class EmbeddingService:
             "content": {"parts": [{"text": text[:8000]}]},
             "outputDimensionality": dims,
         }
+        started_at = time.perf_counter()
         try:
             with httpx.Client(timeout=10.0) as client:
                 resp = client.post(url, json=payload)
                 resp.raise_for_status()
                 values = resp.json().get("embedding", {}).get("values")
                 if isinstance(values, list) and len(values) > 0:
+                    capture_embedding(
+                        model=model,
+                        input_value=text[:8000],
+                        latency=time.perf_counter() - started_at,
+                        http_status=resp.status_code,
+                    )
                     return cls._normalize([float(v) for v in values])
         except Exception as exc:
+            capture_embedding(
+                model=model,
+                input_value=text[:8000],
+                latency=time.perf_counter() - started_at,
+                error=type(exc).__name__,
+            )
             logger.warning(f"[EmbeddingService] Gemini embedContent failed, falling back to hash: {exc}")
         return None
 
@@ -108,17 +123,30 @@ class EmbeddingService:
                 }
                 for t in texts
             ]
+            started_at = time.perf_counter()
             try:
                 with httpx.Client(timeout=15.0) as client:
                     resp = client.post(url, json={"requests": requests_body})
                     resp.raise_for_status()
                     embeddings = resp.json().get("embeddings", [])
                     if len(embeddings) == len(texts):
+                        capture_embedding(
+                            model=model,
+                            input_value=[(text or " ")[:8000] for text in texts],
+                            latency=time.perf_counter() - started_at,
+                            http_status=resp.status_code,
+                        )
                         return [
                             cls._normalize([float(v) for v in item.get("values", [])])
                             for item in embeddings
                         ]
             except Exception as exc:
+                capture_embedding(
+                    model=model,
+                    input_value=[(text or " ")[:8000] for text in texts],
+                    latency=time.perf_counter() - started_at,
+                    error=type(exc).__name__,
+                )
                 logger.warning(f"[EmbeddingService] Gemini batchEmbedContents failed, falling back: {exc}")
 
         return [cls.hash_embed(t, target_dims) for t in texts]

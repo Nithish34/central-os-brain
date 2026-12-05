@@ -1,13 +1,23 @@
-from pathlib import Path
+import atexit
+import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from posthog import Posthog
+from posthog.integrations.asgi import PosthogASGIMiddleware
 
 from app.core.config import settings, ROOT_DIR
 from app.core.database import init_db, SessionLocal
+from app.core.posthog_logs import (
+    configure_posthog_log_exporter,
+    shutdown_posthog_log_exporter,
+)
 from app.core.middleware import (
     SecurityHeadersMiddleware,
     CSRFMiddleware,
@@ -18,8 +28,46 @@ from app.core.middleware import (
 )
 from app.api.v1.router import api_router
 from app.api.v1.endpoints.demo import reset_and_seed_db
+from app.workers.runner import worker_runner
 
+logger = logging.getLogger(__name__)
 STATIC_DIR = (ROOT_DIR / "frontend" / "dist") if (ROOT_DIR / "frontend" / "dist").exists() else (ROOT_DIR / "frontend")
+
+_posthog_token = (settings.POSTHOG_PROJECT_TOKEN or "").strip()
+_posthog_host = (settings.POSTHOG_HOST or "").strip()
+posthog_client: Optional[Posthog]
+posthog_log_logger: Optional[logging.Logger] = None
+posthog_log_provider = None
+if _posthog_token and _posthog_host:
+    posthog_client = Posthog(
+        _posthog_token,
+        host=_posthog_host,
+        enable_exception_autocapture=True,
+        privacy_mode=False,
+        debug=settings.DEBUG,
+    )
+    atexit.register(posthog_client.shutdown)
+    try:
+        posthog_log_logger, posthog_log_provider = configure_posthog_log_exporter(
+            _posthog_token, _posthog_host
+        )
+    except Exception:
+        logger.warning("PostHog log capture could not be configured.", exc_info=True)
+else:
+    posthog_client = None
+    if settings.ENVIRONMENT != "production":
+        if not _posthog_token:
+            logger.warning(
+                "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, "
+                "this causes events to be silently missed. This error stops appearing once "
+                "POSTHOG_PROJECT_TOKEN is configured"
+            )
+        if not _posthog_host:
+            logger.warning(
+                "POSTHOG_HOST variable required by PostHog is missing or un-configured, "
+                "this causes events to be silently missed. This error stops appearing once "
+                "POSTHOG_HOST is configured"
+            )
 
 
 @asynccontextmanager
@@ -79,7 +127,24 @@ async def lifespan(app: FastAPI):
             reset_and_seed_db(db)
     finally:
         db.close()
+
+    if posthog_log_logger is not None:
+        posthog_log_logger.info(
+            "fastapi_server_started", extra={"component": "api"}
+        )
     yield
+
+    if posthog_log_logger is not None:
+        posthog_log_logger.info(
+            "fastapi_server_stopping", extra={"component": "api"}
+        )
+    shutdown_posthog_log_exporter(posthog_log_provider)
+
+    if posthog_client is not None:
+        try:
+            posthog_client.flush()
+        except Exception:
+            logger.warning("PostHog events could not be flushed during shutdown.")
 
 
 app = FastAPI(
@@ -91,6 +156,12 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+app.state.posthog = posthog_client
+app.state.posthog_log_logger = posthog_log_logger
+worker_runner.set_posthog_client(posthog_client)
+
+if posthog_client is not None:
+    app.add_middleware(PosthogASGIMiddleware, client=posthog_client)
 
 # Performance & Network Caching Middlewares
 # NOTE: Starlette processes middlewares in reverse registration order,

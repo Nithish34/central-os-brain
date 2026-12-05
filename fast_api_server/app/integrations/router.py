@@ -238,6 +238,7 @@ async def oauth_callback(
 def connect_connector(
     provider: str,
     request: ConnectRequest,
+    http_request: Request,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_role(UserRole.ADMIN.value)),
     db: Session = Depends(get_db),
@@ -269,6 +270,12 @@ def connect_connector(
         target=integration.id,
     )
 
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture(
+            "integration_connected", properties={"provider": provider, "method": "api"}
+        )
+
     return {
         "status": "syncing",
         "provider": provider,
@@ -279,6 +286,7 @@ def connect_connector(
 @router.post("/{provider}/disconnect", summary="Disconnect integration and revoke stored tokens")
 def disconnect_connector(
     provider: str,
+    http_request: Request,
     current_user: User = Depends(require_role(UserRole.ADMIN.value)),
     db: Session = Depends(get_db),
 ):
@@ -301,12 +309,17 @@ def disconnect_connector(
         risk_level="MEDIUM",
     )
 
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture("integration_disconnected", properties={"provider": provider})
+
     return {"status": "disconnected", "provider": provider, "message": "Tokens revoked and integration disconnected."}
 
 
 @router.post("/{provider}/sync", response_model=SyncTriggerResponse, summary="Manually trigger sync")
 def sync_connector(
     provider: str,
+    http_request: Request,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_role(UserRole.MANAGER.value)),
     db: Session = Depends(get_db),
@@ -328,6 +341,10 @@ def sync_connector(
     db.commit()
 
     background_tasks.add_task(run_background_sync, provider, current_user.organization_id)
+
+    posthog_client = getattr(http_request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture("integration_sync_requested", properties={"provider": provider})
 
     return SyncTriggerResponse(
         provider=provider,

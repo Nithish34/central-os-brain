@@ -1,6 +1,7 @@
 from typing import Optional, Callable
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
+from posthog import identify_context
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -28,7 +29,27 @@ def get_token_from_request(request: Request, header_token: Optional[str] = Depen
     return None
 
 
+def identify_posthog_user(request: Request, user: User) -> None:
+    """Bind the resolved user to the active PostHog request context."""
+    posthog_client = getattr(request.app.state, "posthog", None)
+    if posthog_client is None:
+        return
+
+    user_id = str(user.id)
+    identify_context(user_id)
+    posthog_client.set(
+        distinct_id=user_id,
+        properties={
+            "email": user.email,
+            "name": user.full_name,
+            "role": user.role,
+            "organization_id": str(user.organization_id),
+        },
+    )
+
+
 def get_current_user(
+    request: Request,
     token: Optional[str] = Depends(get_token_from_request),
     db: Session = Depends(get_db),
 ) -> User:
@@ -68,17 +89,19 @@ def get_current_user(
             detail="Organization has been deactivated or removed.",
         )
 
+    identify_posthog_user(request, user)
     return user
 
 
 def get_optional_current_user(
+    request: Request,
     token: Optional[str] = Depends(get_token_from_request),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
     if not token:
         return None
     try:
-        return get_current_user(token=token, db=db)
+        return get_current_user(request=request, token=token, db=db)
     except HTTPException:
         return None
 

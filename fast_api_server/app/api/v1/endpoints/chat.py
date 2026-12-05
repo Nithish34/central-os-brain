@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
@@ -10,6 +10,7 @@ import uuid
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.ai_observability import ai_observability_context
 from app.models.organization import Organization
 from app.models.user import User
 from app.auth.dependencies import get_optional_current_user
@@ -174,6 +175,7 @@ class ChatRequest(BaseModel):
 @router.post("", summary="Chat with the Company Brain OS Intelligence Assistant")
 async def chat(
     req: ChatRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ):
@@ -209,15 +211,21 @@ async def chat(
     )
     db.add(db_user_msg)
 
-    reply, engine_used, citations = await NLPChatEngine.chat(
-        message=req.message,
-        db=db,
-        history=prior_history,
-        provider=req.provider,
-        api_key=req.api_key,
-        model=req.model,
-        org_id=org_id,
-    )
+    posthog_client = getattr(request.app.state, "posthog", None)
+    with ai_observability_context(
+        posthog_client,
+        session_id=session_id,
+        distinct_id=str(current_user.id) if current_user else None,
+    ):
+        reply, engine_used, citations = await NLPChatEngine.chat(
+            message=req.message,
+            db=db,
+            history=prior_history,
+            provider=req.provider,
+            api_key=req.api_key,
+            model=req.model,
+            org_id=org_id,
+        )
 
     bot_now = datetime.now(timezone.utc)
     bot_now_iso = bot_now.isoformat()
@@ -252,6 +260,25 @@ async def chat(
     if len(history) > MAX_MSG_PER_SESS:
         sess["history"] = history[-MAX_MSG_PER_SESS:]
 
+    if posthog_client:
+        posthog_client.capture(
+            "chat_message_completed",
+            properties={
+                "engine": engine_used,
+                "input_length": len(req.message),
+                "response_length": len(reply),
+                "source_count": len(citations),
+                "streamed": False,
+            },
+        )
+
+    posthog_log_logger = getattr(request.app.state, "posthog_log_logger", None)
+    if posthog_log_logger is not None:
+        posthog_log_logger.info(
+            "chat_completion_served",
+            extra={"component": "chat", "engine": engine_used, "streamed": False},
+        )
+
     return {
         "reply": reply,
         "engine_used": engine_used,
@@ -267,6 +294,7 @@ async def chat(
 @router.post("/stream", summary="Real-Time Server-Sent Events (SSE) chat streaming")
 async def chat_stream_endpoint(
     req: ChatRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
 ):
@@ -294,6 +322,7 @@ async def chat_stream_endpoint(
     )
     db.add(db_user_msg)
     db.commit()
+    posthog_client = getattr(request.app.state, "posthog", None)
 
     async def sse_event_generator():
         accumulated_text = ""
@@ -301,62 +330,79 @@ async def chat_stream_endpoint(
         sources = []
 
         try:
-            async for raw_json_str in NLPChatEngine.chat_stream(
-                message=req.message,
-                db=db,
-                history=prior_history,
-                provider=req.provider,
-                api_key=req.api_key,
-                model=req.model,
-                org_id=org_id,
+            with ai_observability_context(
+                posthog_client,
+                session_id=session_id,
+                distinct_id=str(current_user.id) if current_user else None,
             ):
-                payload = json.loads(raw_json_str)
-                if not payload.get("done"):
-                    accumulated_text += payload.get("chunk", "")
-                    yield f"data: {raw_json_str}\n\n"
-                else:
-                    engine_used = payload.get("engine", "cognitive-nlp-engine")
-                    sources = payload.get("sources", [])
-                    accumulated_text = payload.get("full_text", accumulated_text)
+                async for raw_json_str in NLPChatEngine.chat_stream(
+                    message=req.message,
+                    db=db,
+                    history=prior_history,
+                    provider=req.provider,
+                    api_key=req.api_key,
+                    model=req.model,
+                    org_id=org_id,
+                ):
+                    payload = json.loads(raw_json_str)
+                    if not payload.get("done"):
+                        accumulated_text += payload.get("chunk", "")
+                        yield f"data: {raw_json_str}\n\n"
+                    else:
+                        engine_used = payload.get("engine", "cognitive-nlp-engine")
+                        sources = payload.get("sources", [])
+                        accumulated_text = payload.get("full_text", accumulated_text)
 
-                    bot_now = datetime.now(timezone.utc)
-                    bot_msg_entry = {
-                        "role": "bot",
-                        "text": accumulated_text,
-                        "timestamp": bot_now.isoformat(),
-                        "engine": engine_used,
-                        "sources": sources
-                    }
-                    history.append(bot_msg_entry)
+                        bot_now = datetime.now(timezone.utc)
+                        bot_msg_entry = {
+                            "role": "bot",
+                            "text": accumulated_text,
+                            "timestamp": bot_now.isoformat(),
+                            "engine": engine_used,
+                            "sources": sources
+                        }
+                        history.append(bot_msg_entry)
 
-                    db_bot_msg = ChatMessageModel(
-                        id=str(uuid.uuid4()),
-                        organization_id=org_id,
-                        session_id=session_id,
-                        role="bot",
-                        text=accumulated_text,
-                        timestamp=bot_now,
-                        engine=engine_used
-                    )
-                    db_bot_msg.sources = sources
-                    db.add(db_bot_msg)
+                        db_bot_msg = ChatMessageModel(
+                            id=str(uuid.uuid4()),
+                            organization_id=org_id,
+                            session_id=session_id,
+                            role="bot",
+                            text=accumulated_text,
+                            timestamp=bot_now,
+                            engine=engine_used
+                        )
+                        db_bot_msg.sources = sources
+                        db.add(db_bot_msg)
 
-                    db_s = db.query(ChatSessionModel).filter(ChatSessionModel.id == session_id).first()
-                    if db_s:
-                        setattr(db_s, "message_count", len(history))
-                        setattr(db_s, "last_active", bot_now)
-                    db.commit()
+                        db_s = db.query(ChatSessionModel).filter(ChatSessionModel.id == session_id).first()
+                        if db_s:
+                            setattr(db_s, "message_count", len(history))
+                            setattr(db_s, "last_active", bot_now)
+                        db.commit()
 
-                    completion_payload = {
-                        "done": True,
-                        "session_id": session_id,
-                        "title": sess.get("title", "New Conversation"),
-                        "engine": engine_used,
-                        "sources": sources,
-                        "full_text": accumulated_text,
-                        "timestamp": bot_now.isoformat()
-                    }
-                    yield f"data: {json.dumps(completion_payload)}\n\n"
+                        if posthog_client:
+                            posthog_client.capture(
+                                "chat_message_completed",
+                                properties={
+                                    "engine": engine_used,
+                                    "input_length": len(req.message),
+                                    "response_length": len(accumulated_text),
+                                    "source_count": len(sources),
+                                    "streamed": True,
+                                },
+                            )
+
+                        completion_payload = {
+                            "done": True,
+                            "session_id": session_id,
+                            "title": sess.get("title", "New Conversation"),
+                            "engine": engine_used,
+                            "sources": sources,
+                            "full_text": accumulated_text,
+                            "timestamp": bot_now.isoformat()
+                        }
+                        yield f"data: {json.dumps(completion_payload)}\n\n"
 
         except Exception as e:
             err_payload = {"done": True, "error": str(e), "chunk": f"\n⚠️ Error: {str(e)}"}
@@ -400,6 +446,7 @@ def get_supported_models():
 
 @router.post("/sessions/new", summary="Create a new conversation session")
 def create_new_session(
+    request: Request,
     req: Optional[CreateSessionRequest] = None,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
@@ -407,6 +454,9 @@ def create_new_session(
     org_id = _resolve_org_id(db, current_user)
     title = req.title if req and req.title else "New Conversation"
     session_id, sess = _get_or_create_session(db, None, org_id=org_id, title=title)
+    posthog_client = getattr(request.app.state, "posthog", None)
+    if posthog_client:
+        posthog_client.capture("chat_session_created")
     return {
         "session_id": session_id,
         "title": sess["title"],

@@ -5,6 +5,7 @@ import json
 import uuid
 import hashlib
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 import httpx
@@ -19,6 +20,7 @@ from app.core.config import settings
 from app.services.layer2_intelligence.rag_engine import RAGEngineService
 from app.services.layer1_data.vector_store import VectorStoreService
 from app.services.layer1_data.knowledge_graph import KnowledgeGraphService
+from app.core.ai_observability import capture_generation
 
 logger = logging.getLogger(__name__)
 
@@ -364,17 +366,40 @@ class ConflictDetectorService:
             "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
         }
 
+        started_at = time.perf_counter()
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(url, json=payload)
+            latency = time.perf_counter() - started_at
             if resp.status_code == 200:
                 data = resp.json()
                 text = data["candidates"][0]["content"]["parts"][0]["text"]
+                usage = data.get("usageMetadata") or {}
+                capture_generation(
+                    model=target_model,
+                    input_messages=[{"role": "user", "content": prompt}],
+                    output_text=text,
+                    latency=latency,
+                    http_status=resp.status_code,
+                    input_tokens=usage.get("promptTokenCount"),
+                    output_tokens=usage.get("candidatesTokenCount"),
+                    temperature=0.1,
+                )
                 parsed = json.loads(text)
                 if parsed.get("classification") == "CONTRADICTORY":
                     parsed["similarity"] = sim
                     parsed["item_a"] = item_a
                     parsed["item_b"] = item_b
                     return parsed
+            else:
+                capture_generation(
+                    model=target_model,
+                    input_messages=[{"role": "user", "content": prompt}],
+                    output_text=None,
+                    latency=latency,
+                    http_status=resp.status_code,
+                    error=f"HTTP {resp.status_code}",
+                    temperature=0.1,
+                )
         return None
 
     @classmethod

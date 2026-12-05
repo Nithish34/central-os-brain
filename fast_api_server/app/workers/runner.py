@@ -29,6 +29,11 @@ class WorkerRunner:
         self.workflow_worker = WorkflowWorker()
         self.audit_worker = AuditWorker()
 
+    def set_posthog_client(self, client) -> None:
+        """Attach the process-level PostHog client to each worker's AI trace context."""
+        for worker in (self.knowledge_worker, self.workflow_worker, self.audit_worker):
+            worker.posthog_client = client
+
     def ensure_infrastructure(self):
         """Initializes Redis stream consumer groups."""
         self.bus.ensure_consumer_groups()
