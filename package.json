@@ -9,12 +9,16 @@
     "frontend:build": "cd frontend && npm run build"
   },
   "dependencies": {
-    "@convex-dev/better-auth": "^0.10.0",
+    "@convex-dev/better-auth": "^0.13.1",
     "@supabase/supabase-js": "^2.49.0",
-    "better-auth": "^1.4.0",
-    "convex": "^1.21.0"
+    "better-auth": "^1.7.29",
+    "convex": "^1.51.0"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "typescript": "~5.7.2"
   }
 }

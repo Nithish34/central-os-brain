@@ -4,6 +4,7 @@ import { betterAuth } from "better-auth";
 import { organization } from "better-auth/plugins";
 import { components } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
+import authConfig from "./auth.config";
 
 export const authComponent = createClient<DataModel>(components.betterAuth);
 
@@ -27,7 +28,7 @@ export const createAuth = (
         : undefined,
     plugins: [
       organization(),
-      convex(),
+      convex({ authConfig }),
     ],
   });
 };

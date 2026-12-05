@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { LoadedChunk } from "./rag";
 import { embedTextGemini, generateChatCompletionGemini } from "./lib/gemini";
 import { captureServerEvent } from "./lib/posthog";
 
@@ -10,7 +11,7 @@ export const sendMessage = action({
     userId: v.string(),
     message: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ answer: string; citations: LoadedChunk[] }> => {
     const queryVec = await embedTextGemini(args.message, 768);
     const hits = await ctx.vectorSearch("documentChunks", "by_embedding", {
       vector: queryVec,
@@ -18,7 +19,7 @@ export const sendMessage = action({
       filter: (q) => q.eq("organizationId", args.organizationId),
     });
 
-    const citations = await ctx.runQuery(internal.rag.loadChunksByIds, {
+    const citations: LoadedChunk[] = await ctx.runQuery(internal.rag.loadChunksByIds, {
       chunkIds: hits.map((h) => h._id),
     });
 

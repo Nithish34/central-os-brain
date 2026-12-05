@@ -36,9 +36,13 @@ function getCookie(name: string): string | null {
   return match ? decodeURIComponent(match[3]) : null;
 }
 
+const API_ORIGIN = ((import.meta.env.VITE_API_URL as string | undefined) || '').replace(/\/$/, '');
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const url = path.startsWith('/') && API_ORIGIN ? `${API_ORIGIN}${path}` : path;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...(API_ORIGIN.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
     ...(options.headers as Record<string, string>),
   };
 
@@ -51,7 +55,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers['X-CSRF-Token'] = csrfToken;
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(url, {
     credentials: 'include',
     ...options,
     headers,

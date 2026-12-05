@@ -101,3 +101,33 @@ export const dispatchExternalWorkflows = internalAction({
     });
   },
 });
+
+export const rejectConflict = mutation({
+  args: {
+    conflictId: v.id("conflicts"),
+    actor: v.string(),
+    reason: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const conflict = await ctx.db.get(args.conflictId);
+    if (!conflict) throw new Error("Conflict not found");
+    const now = Date.now();
+    await ctx.db.patch(conflict._id, {
+      status: "rejected",
+      resolvedBy: args.actor,
+      resolvedAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert("auditLogs", {
+      organizationId: conflict.organizationId,
+      target: conflict._id,
+      actor: args.actor,
+      action: "rejected",
+      title: conflict.title,
+      reason: args.reason,
+      riskLevel: conflict.riskLevel,
+      createdAt: now,
+    });
+    return { status: "rejected", conflictId: conflict._id };
+  },
+});
