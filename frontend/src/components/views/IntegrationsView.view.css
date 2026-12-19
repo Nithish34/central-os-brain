@@ -556,3 +556,28 @@
   .intg-head-actions { flex-direction: column; }
   .intg-head-actions .btn { width: 100%; }
 }
+
+/* ── Loading skeletons ── */
+.intg-skeleton-card { pointer-events: none; }
+.intg-skeleton-card:hover { transform: none; box-shadow: none; border-color: var(--border); }
+.intg-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-inset) 25%,
+    var(--border) 50%,
+    var(--bg-inset) 75%
+  );
+  background-size: 200% 100%;
+  animation: intg-shimmer 1.4s ease-in-out infinite;
+  border-radius: 6px;
+}
+.intg-skeleton-line.is-title { height: 14px; width: 140px; margin-bottom: 6px; }
+.intg-skeleton-line.is-sub { height: 10px; width: 100px; }
+.intg-skeleton-pill { height: 22px; width: 58px; border-radius: 99px; flex-shrink: 0; }
+.intg-skeleton-block { height: 28px; width: 100%; }
+.intg-skeleton-meta { height: 48px; width: 100%; border-radius: var(--radius-md); }
+.intg-skeleton-btn { height: 34px; width: 100%; border-radius: var(--radius-sm); }
+@keyframes intg-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}

@@ -15,6 +15,12 @@ export const createAuth = (
   return betterAuth({
     logger: { disabled: optionsOnly },
     baseURL: process.env.SITE_URL ?? "http://localhost:5173",
+    trustedOrigins: [
+      "https://central-os-brain.nithishramesh634.workers.dev",
+      "http://localhost:5173",
+      "http://127.0.0.1:5173",
+      ...(process.env.SITE_URL ? [process.env.SITE_URL] : []),
+    ],
     database: authComponent.adapter(ctx),
     emailAndPassword: { enabled: true },
     socialProviders:

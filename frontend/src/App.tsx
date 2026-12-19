@@ -50,6 +50,7 @@ export const AppContent: React.FC = () => {
   const [workflows, setWorkflows] = useState<WorkflowAction[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationConnector[]>([]);
+  const [isIntegrationsLoading, setIsIntegrationsLoading] = useState<boolean>(true);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
 
@@ -180,7 +181,25 @@ export const AppContent: React.FC = () => {
       if (intRes.status === 'fulfilled') setIntegrations(intRes.value || []);
     } catch (err) {
       console.error('Error refreshing domain state:', err);
+    } finally {
+      setIsIntegrationsLoading(false);
     }
+  }, []);
+
+  const handleConvexSnapshot = useCallback((snap: {
+    health: KnowledgeHealth;
+    conflicts: Conflict[];
+    memory: MemoryData;
+    workflows: WorkflowAction[];
+    auditLogs: AuditLog[];
+    integrations: IntegrationConnector[];
+  }) => {
+    setHealth(snap.health);
+    setConflicts(snap.conflicts);
+    setMemory(snap.memory);
+    setWorkflows(snap.workflows);
+    setAuditLogs(snap.auditLogs);
+    setIntegrations(snap.integrations);
   }, []);
 
   // Initial Boot & Smart Polling Loop (FastAPI mode only; Convex mode uses reactive WebSocket subscriptions)
@@ -265,6 +284,7 @@ export const AppContent: React.FC = () => {
         return (
           <IntegrationsView
             integrations={integrations}
+            isLoading={isIntegrationsLoading}
             onRefreshAll={refreshAll}
             onNavigate={handleNavigate}
           />
@@ -303,6 +323,8 @@ export const AppContent: React.FC = () => {
               localStorage.removeItem('cb_token');
               localStorage.removeItem('cb_user_avatar');
               setUserProfile(null);
+              setIntegrations([]);
+              setIsIntegrationsLoading(true);
               resetAnalytics();
               handleNavigate('auth');
             }}
@@ -359,14 +381,8 @@ export const AppContent: React.FC = () => {
         <ConvexDashboardSubscriber
           onLiveChange={setIsApiLive}
           onUser={setUserProfile}
-          onSnapshot={(snap) => {
-            setHealth(snap.health);
-            setConflicts(snap.conflicts);
-            setMemory(snap.memory);
-            setWorkflows(snap.workflows);
-            setAuditLogs(snap.auditLogs);
-            setIntegrations(snap.integrations);
-          }}
+          onLoadingChange={setIsIntegrationsLoading}
+          onSnapshot={handleConvexSnapshot}
         />
       )}
       <AppShell

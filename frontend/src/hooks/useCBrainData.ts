@@ -23,12 +23,14 @@ interface ConvexDashboardSubscriberProps {
   }) => void;
   onUser: (user: UserProfile | null) => void;
   onLiveChange: (live: boolean) => void;
+  onLoadingChange?: (loading: boolean) => void;
 }
 
 export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps> = ({
   onSnapshot,
   onUser,
   onLiveChange,
+  onLoadingChange,
 }) => {
   const session = authClient.useSession();
   const activeOrg = authClient.useActiveOrganization();
@@ -53,18 +55,21 @@ export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps>
   }, [session.data, session.isPending, orgId, activeOrg.data?.name, onUser]);
 
   useEffect(() => {
-    if (snapshot) {
-      onLiveChange(true);
-      onSnapshot({
-        health: snapshot.knowledgeHealth as unknown as KnowledgeHealth,
-        conflicts: snapshot.conflicts as unknown as Conflict[],
-        memory: snapshot.memory as unknown as MemoryData,
-        workflows: snapshot.workflows as unknown as WorkflowAction[],
-        auditLogs: snapshot.auditLogs as unknown as AuditLog[],
-        integrations: snapshot.integrations as unknown as IntegrationConnector[],
-      });
+    if (snapshot === undefined) {
+      onLoadingChange?.(true);
+      return;
     }
-  }, [snapshot, onSnapshot, onLiveChange]);
+    onLoadingChange?.(false);
+    onLiveChange(true);
+    onSnapshot({
+      health: snapshot.knowledgeHealth as unknown as KnowledgeHealth,
+      conflicts: snapshot.conflicts as unknown as Conflict[],
+      memory: snapshot.memory as unknown as MemoryData,
+      workflows: snapshot.workflows as unknown as WorkflowAction[],
+      auditLogs: snapshot.auditLogs as unknown as AuditLog[],
+      integrations: snapshot.integrations as unknown as IntegrationConnector[],
+    });
+  }, [snapshot, onSnapshot, onLiveChange, onLoadingChange]);
 
   return null;
 };

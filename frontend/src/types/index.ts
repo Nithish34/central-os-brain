@@ -186,14 +186,17 @@ export interface AuditLog {
 }
 
 export interface IntegrationConnector {
+  id?: string;
   provider: string;
   name: string;
-  icon: string;
-  status: 'connected' | 'syncing' | 'error' | 'disconnected';
-  account_name?: string;
-  events_ingested: number;
-  last_sync: string;
-  webhook_endpoint: string;
+  icon?: string;
+  status: 'connected' | 'syncing' | 'error' | 'disconnected' | string;
+  account_id?: string | null;
+  account_name?: string | null;
+  events_ingested?: number;
+  last_sync?: string | null;
+  last_sync_at?: string | null;
+  webhook_endpoint?: string;
 }
 
 export interface UserProfile {

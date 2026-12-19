@@ -13,6 +13,7 @@ import './IntegrationsView.view.css';
 
 interface IntegrationsViewProps {
   integrations: IntegrationConnector[];
+  isLoading?: boolean;
   onRefreshAll: () => void;
   onNavigate?: (view: string) => void;
 }
@@ -109,7 +110,7 @@ const ActivityBars: React.FC<{ color: string }> = ({ color }) => {
   );
 };
 
-export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations, onRefreshAll }) => {
+export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations, isLoading = false, onRefreshAll }) => {
   const [syncingProvider, setSyncingProvider] = useState<string | null>(null);
   const [connectingProvider, setConnectingProvider] = useState<string | null>(null);
   const [showWebhookGuide, setShowWebhookGuide] = useState(false);
@@ -266,19 +267,35 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
     }
   };
 
-  const defaultIntegrations: IntegrationConnector[] = [
-    { provider: 'slack',  name: 'Slack Enterprise',      icon: '💬', status: 'connected', account_name: 'acme-corp.slack.com',         events_ingested: 412, last_sync: new Date().toISOString(), webhook_endpoint: '/api/v1/integrations/slack/webhook' },
-    { provider: 'github', name: 'GitHub Enterprise',     icon: '🐙', status: 'connected', account_name: 'github.com/acme-corp',         events_ingested: 289, last_sync: new Date().toISOString(), webhook_endpoint: '/api/v1/integrations/github/webhook' },
-    { provider: 'notion', name: 'Notion Knowledge Base', icon: '📖', status: 'connected', account_name: 'Engineering & Product Docs',   events_ingested: 120, last_sync: new Date().toISOString(), webhook_endpoint: '/api/v1/integrations/notion/webhook' },
-    { provider: 'jira',   name: 'Atlassian Jira Cloud',  icon: '🎯', status: 'connected', account_name: 'acme.atlassian.net',           events_ingested: 312, last_sync: new Date().toISOString(), webhook_endpoint: '/api/v1/integrations/jira/webhook' },
-    { provider: 'teams',  name: 'Microsoft Teams',       icon: '👥', status: 'connected', account_name: 'Acme M365 Tenant',             events_ingested: 198, last_sync: new Date().toISOString(), webhook_endpoint: '/api/v1/integrations/teams/webhook' },
-    { provider: 'gmail',  name: 'Google Workspace',      icon: '✉️', status: 'connected', account_name: 'org-admin@companybrain.local', events_ingested: 164, last_sync: new Date().toISOString(), webhook_endpoint: '/api/v1/integrations/gmail/webhook' },
+  const disconnectedProviders: IntegrationConnector[] = [
+    { provider: 'slack',  name: 'Slack Enterprise',      icon: '💬', status: 'disconnected', account_name: null, events_ingested: 0, last_sync: null, webhook_endpoint: '/api/v1/integrations/slack/webhook' },
+    { provider: 'github', name: 'GitHub Enterprise',     icon: '🐙', status: 'disconnected', account_name: null, events_ingested: 0, last_sync: null, webhook_endpoint: '/api/v1/integrations/github/webhook' },
+    { provider: 'notion', name: 'Notion Knowledge Base', icon: '📖', status: 'disconnected', account_name: null, events_ingested: 0, last_sync: null, webhook_endpoint: '/api/v1/integrations/notion/webhook' },
+    { provider: 'jira',   name: 'Atlassian Jira Cloud',  icon: '🎯', status: 'disconnected', account_name: null, events_ingested: 0, last_sync: null, webhook_endpoint: '/api/v1/integrations/jira/webhook' },
+    { provider: 'teams',  name: 'Microsoft Teams',       icon: '👥', status: 'disconnected', account_name: null, events_ingested: 0, last_sync: null, webhook_endpoint: '/api/v1/integrations/teams/webhook' },
+    { provider: 'gmail',  name: 'Google Workspace',      icon: '✉️', status: 'disconnected', account_name: null, events_ingested: 0, last_sync: null, webhook_endpoint: '/api/v1/integrations/gmail/webhook' },
   ];
 
-  const list = integrations.length > 0 ? integrations : defaultIntegrations;
-  const connectedCount = list.filter((c) => c.status === 'connected').length;
-  const totalEvents = list.reduce((sum, c) => sum + c.events_ingested, 0);
-  const uptimePct = Math.round((connectedCount / list.length) * 100);
+  const showSkeleton = isLoading && integrations.length === 0;
+  const list = integrations.length > 0 ? integrations : disconnectedProviders;
+
+  const isConnectorConnected = (conn: IntegrationConnector) => {
+    if (conn.provider === 'github' && githubStatus !== null) {
+      return Boolean(githubStatus.is_connected);
+    }
+    return conn.status === 'connected';
+  };
+
+  const formatLastSync = (value?: string | null) => {
+    if (!value) return 'Never';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return 'Never';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  };
+
+  const connectedCount = list.filter(isConnectorConnected).length;
+  const totalEvents = list.reduce((sum, c) => sum + (c.events_ingested ?? 0), 0);
+  const uptimePct = list.length > 0 ? Math.round((connectedCount / list.length) * 100) : 0;
 
   return (
     <div className="view-container integrations-view">
@@ -303,13 +320,17 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
       <div className="intg-stats">
         <div className="intg-stat">
           <div className="intg-stat-icon-row"><Activity size={14} className="intg-stat-icon" /><span className="intg-stat-label">Active Connectors</span></div>
-          <strong className="intg-stat-value is-ok">{connectedCount}<span className="intg-stat-total">/{list.length}</span></strong>
-          <div className="intg-stat-bar"><div className="intg-stat-bar-fill is-ok" style={{ width: `${uptimePct}%` }} /></div>
+          {showSkeleton ? (
+            <strong className="intg-stat-value">—</strong>
+          ) : (
+            <strong className={`intg-stat-value ${connectedCount > 0 ? 'is-ok' : ''}`}>{connectedCount}<span className="intg-stat-total">/{list.length}</span></strong>
+          )}
+          <div className="intg-stat-bar"><div className="intg-stat-bar-fill is-ok" style={{ width: showSkeleton ? '0%' : `${uptimePct}%` }} /></div>
         </div>
         <div className="intg-stat">
           <div className="intg-stat-icon-row"><ArrowUpRight size={14} className="intg-stat-icon" /><span className="intg-stat-label">Events Ingested</span></div>
-          <strong className="intg-stat-value">{totalEvents.toLocaleString()}</strong>
-          <span className="intg-stat-sub">canonical events total</span>
+          <strong className="intg-stat-value">{showSkeleton ? '—' : totalEvents.toLocaleString()}</strong>
+          <span className="intg-stat-sub">{showSkeleton ? 'loading connectors...' : 'canonical events total'}</span>
         </div>
         <div className="intg-stat">
           <div className="intg-stat-icon-row"><Shield size={14} className="intg-stat-icon" /><span className="intg-stat-label">Normalization</span></div>
@@ -318,27 +339,51 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
         </div>
         <div className="intg-stat">
           <div className="intg-stat-icon-row"><Clock size={14} className="intg-stat-icon" /><span className="intg-stat-label">Sync Mode</span></div>
-          <strong className="intg-stat-value intg-stat-live"><span className="intg-pulse-dot" />Real-time</strong>
+          <strong className="intg-stat-value intg-stat-live">
+            {showSkeleton ? 'Syncing...' : (<><span className="intg-pulse-dot" />Real-time</>)}
+          </strong>
           <span className="intg-stat-sub">webhook + hourly catch-up</span>
         </div>
       </div>
 
       <div className="intg-grid">
-        {list.map((conn) => {
+        {showSkeleton ? (
+          disconnectedProviders.map((prov) => (
+            <article key={prov.provider} className="intg-card intg-skeleton-card" aria-busy="true">
+              <div className="intg-card-stripe intg-skeleton" />
+              <div className="intg-card-head">
+                <div className="intg-identity">
+                  <div className="intg-logo-wrap intg-skeleton" />
+                  <div className="intg-identity-text" style={{ flex: 1 }}>
+                    <div className="intg-skeleton intg-skeleton-line is-title" />
+                    <div className="intg-skeleton intg-skeleton-line is-sub" />
+                  </div>
+                </div>
+                <div className="intg-skeleton intg-skeleton-pill" />
+              </div>
+              <div className="intg-skeleton intg-skeleton-block" />
+              <div className="intg-skeleton intg-skeleton-meta" />
+              <div className="intg-skeleton intg-skeleton-btn" />
+            </article>
+          ))
+        ) : list.map((conn) => {
           const Logo = BrandLogos[conn.provider];
           const brand = BRAND[conn.provider] || BRAND.github;
           const isSyncing = syncingProvider === conn.provider;
           const isConnectingThis = connectingProvider === conn.provider;
           const isGitHub = conn.provider === 'github';
-          const isConnected = isGitHub && githubStatus !== null
-            ? Boolean(githubStatus.is_connected)
-            : conn.status === 'connected';
+          const isConnected = isConnectorConnected(conn);
           const accountName = isGitHub && githubStatus?.github_login
             ? `github.com/${githubStatus.github_login}`
-            : (conn.account_name || (isConnected ? 'Connected Workspace' : 'Disconnected'));
+            : (conn.account_name || conn.account_id || (isConnected ? 'Connected Workspace' : 'Disconnected'));
           const repoCount = isGitHub && githubStatus?.repo_count !== undefined
             ? githubStatus.repo_count
-            : (githubStatus?.synced_repos?.length || 2);
+            : (githubStatus?.synced_repos?.length ?? 0);
+          const eventsCount = conn.events_ingested ?? 0;
+          const lastSyncValue = isGitHub && githubStatus?.last_polled_at
+            ? githubStatus.last_polled_at
+            : (conn.last_sync || conn.last_sync_at);
+          const webhookEndpoint = conn.webhook_endpoint || `/api/v1/integrations/${conn.provider}/webhook`;
           return (
             <article key={conn.provider} className={`intg-card ${isConnected ? 'is-connected' : 'is-disconnected'}`}
               style={{ '--card-glow': brand.glow } as React.CSSProperties}>
@@ -365,22 +410,20 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
               <div className="intg-meta">
                 <div className="intg-meta-item">
                   <span className="intg-meta-num">
-                    {isGitHub ? repoCount : conn.events_ingested.toLocaleString()}
+                    {isGitHub ? repoCount : eventsCount.toLocaleString()}
                   </span>
                   <span className="intg-meta-key">{isGitHub ? 'Repositories' : 'Events'}</span>
                 </div>
                 <div className="intg-meta-divider" />
                 <div className="intg-meta-item">
                   <span className="intg-meta-num">
-                    {isGitHub && githubStatus?.last_polled_at
-                      ? new Date(githubStatus.last_polled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                      : new Date(conn.last_sync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {formatLastSync(lastSyncValue)}
                   </span>
                   <span className="intg-meta-key">Last sync</span>
                 </div>
                 <div className="intg-meta-divider" />
                 <div className="intg-meta-item">
-                  <span className="intg-meta-num intg-meta-endpoint" title={conn.webhook_endpoint}>{conn.provider}/webhook</span>
+                  <span className="intg-meta-num intg-meta-endpoint" title={webhookEndpoint}>{conn.provider}/webhook</span>
                   <span className="intg-meta-key">Endpoint</span>
                 </div>
               </div>
