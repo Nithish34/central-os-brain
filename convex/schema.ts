@@ -119,10 +119,20 @@ export default defineSchema({
     provider: v.string(), // slack | github | jira | notion | teams | gmail
     status: v.string(),
     accountId: v.optional(v.string()),
+    accountName: v.optional(v.string()),
     accessToken: v.optional(v.string()),
     refreshToken: v.optional(v.string()),
+    eventsIngested: v.optional(v.number()),
     lastSyncAt: v.optional(v.number()),
   }).index("by_org_provider", ["organizationId", "provider"]),
+
+  oauthStates: defineTable({
+    state: v.string(),
+    provider: v.string(),
+    organizationId: v.string(),
+    userId: v.optional(v.string()),
+    expiresAt: v.number(),
+  }).index("by_state", ["state"]),
 
   chatSessions: defineTable({
     organizationId: v.string(),

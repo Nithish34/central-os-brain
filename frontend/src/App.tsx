@@ -51,6 +51,7 @@ export const AppContent: React.FC = () => {
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationConnector[]>([]);
   const [isIntegrationsLoading, setIsIntegrationsLoading] = useState<boolean>(true);
+  const [activeOrgId, setActiveOrgId] = useState<string>('org-default');
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
 
@@ -63,6 +64,7 @@ export const AppContent: React.FC = () => {
     const error = urlParams.get('error');
     const errorDesc = urlParams.get('error_description');
     const connected = urlParams.get('connected');
+    const oauthError = urlParams.get('oauth_error');
 
     if (error) {
       console.error('OAuth error from provider:', error, errorDesc);
@@ -70,10 +72,12 @@ export const AppContent: React.FC = () => {
       return;
     }
 
-    if (connected === 'slack' || connected) {
-      refreshAll();
-      window.history.replaceState({}, document.title, window.location.pathname + '#connections');
-      handleNavigate('connections');
+    if (connected || oauthError) {
+      if (!isConvexEnabled()) {
+        refreshAll();
+      }
+      setCurrentView('integrations');
+      window.location.hash = '#integrations';
       return;
     }
 
@@ -285,6 +289,7 @@ export const AppContent: React.FC = () => {
           <IntegrationsView
             integrations={integrations}
             isLoading={isIntegrationsLoading}
+            organizationId={activeOrgId}
             onRefreshAll={refreshAll}
             onNavigate={handleNavigate}
           />
@@ -382,6 +387,7 @@ export const AppContent: React.FC = () => {
           onLiveChange={setIsApiLive}
           onUser={setUserProfile}
           onLoadingChange={setIsIntegrationsLoading}
+          onOrgChange={setActiveOrgId}
           onSnapshot={handleConvexSnapshot}
         />
       )}

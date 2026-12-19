@@ -24,6 +24,7 @@ interface ConvexDashboardSubscriberProps {
   onUser: (user: UserProfile | null) => void;
   onLiveChange: (live: boolean) => void;
   onLoadingChange?: (loading: boolean) => void;
+  onOrgChange?: (orgId: string) => void;
 }
 
 const ActiveOrgSync: React.FC<{ onOrgChange: (orgId: string) => void }> = ({ onOrgChange }) => {
@@ -42,10 +43,15 @@ export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps>
   onUser,
   onLiveChange,
   onLoadingChange,
+  onOrgChange,
 }) => {
   const session = authClient.useSession();
   const [orgId, setOrgId] = useState<string>('org-default');
   const isSignedIn = Boolean(session.data?.user);
+
+  useEffect(() => {
+    onOrgChange?.(orgId);
+  }, [orgId, onOrgChange]);
 
   const snapshot = useQuery(api.dashboard.getDashboardSnapshot, { organizationId: orgId });
 

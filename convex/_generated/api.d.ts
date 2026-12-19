@@ -18,6 +18,7 @@ import type * as documents from "../documents.js";
 import type * as execution from "../execution.js";
 import type * as http from "../http.js";
 import type * as ingestion from "../ingestion.js";
+import type * as integrations from "../integrations.js";
 import type * as lib_gemini from "../lib/gemini.js";
 import type * as lib_posthog from "../lib/posthog.js";
 import type * as lib_supabaseStorage from "../lib/supabaseStorage.js";
@@ -42,6 +43,7 @@ declare const fullApi: ApiFromModules<{
   execution: typeof execution;
   http: typeof http;
   ingestion: typeof ingestion;
+  integrations: typeof integrations;
   "lib/gemini": typeof lib_gemini;
   "lib/posthog": typeof lib_posthog;
   "lib/supabaseStorage": typeof lib_supabaseStorage;

@@ -14,6 +14,7 @@ import './IntegrationsView.view.css';
 interface IntegrationsViewProps {
   integrations: IntegrationConnector[];
   isLoading?: boolean;
+  organizationId?: string;
   onRefreshAll: () => void;
   onNavigate?: (view: string) => void;
 }
@@ -110,7 +111,12 @@ const ActivityBars: React.FC<{ color: string }> = ({ color }) => {
   );
 };
 
-export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations, isLoading = false, onRefreshAll }) => {
+export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
+  integrations,
+  isLoading = false,
+  organizationId = 'org-default',
+  onRefreshAll,
+}) => {
   const [syncingProvider, setSyncingProvider] = useState<string | null>(null);
   const [connectingProvider, setConnectingProvider] = useState<string | null>(null);
   const [showWebhookGuide, setShowWebhookGuide] = useState(false);
@@ -131,11 +137,24 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
     let isMounted = true;
     const checkStatusAndRefresh = async () => {
       const urlParams = new URLSearchParams(window.location.search);
-      const isConnectedSlack = urlParams.get('connected') === 'slack';
-      const isConnectedGithub = urlParams.get('connected') === 'github';
+      const connectedProvider = urlParams.get('connected');
+      const oauthError = urlParams.get('oauth_error');
+      const isConnectedSlack = connectedProvider === 'slack';
+      const isConnectedGithub = connectedProvider === 'github';
       const isConnectionsHash = window.location.hash.includes('connections');
 
-      // Fetch GitHub status dynamically
+      if (isConvexEnabled()) {
+        if (connectedProvider) {
+          showToast(`${connectedProvider.toUpperCase()} connected successfully!`, 'success');
+          window.history.replaceState({}, document.title, window.location.pathname + '#integrations');
+        } else if (oauthError) {
+          showToast(`OAuth error: ${oauthError}`, 'error');
+          window.history.replaceState({}, document.title, window.location.pathname + '#integrations');
+        }
+        return;
+      }
+
+      // Fetch GitHub status dynamically (FastAPI mode)
       try {
         const ghSt = await apiService.getGitHubStatus();
         if (isMounted && ghSt) {
@@ -172,6 +191,24 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
   const handleOAuthConnect = async (provider: string) => {
     setConnectingProvider(provider);
     try {
+      if (isConvexEnabled() && convexClient) {
+        if (provider !== 'slack' && provider !== 'github') {
+          showToast(`${provider.toUpperCase()} Convex OAuth isn't migrated yet. Testing Slack & GitHub first.`, 'info');
+          return;
+        }
+        const res = await convexClient.mutation(api.integrations.startOAuth, {
+          organizationId,
+          provider,
+        });
+        if (res?.authorizationUrl) {
+          showToast(`Redirecting to ${provider.toUpperCase()} authorization screen...`, 'info');
+          window.location.href = res.authorizationUrl;
+        } else {
+          showToast('Could not retrieve authorization URL', 'error');
+        }
+        return;
+      }
+
       if (!getAuthToken()) {
         try {
           await apiService.login('admin@companybrain.local', 'admin1234');
@@ -190,7 +227,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
       if (err.message?.includes('401')) {
         showToast('Authentication required. Please sign in via top-right profile or register.', 'error');
       } else {
-        showToast(`OAuth Error: ${err.message || 'Make sure backend is running and OAuth keys are set in .env'}`, 'error');
+        showToast(`OAuth Error: ${err.message || 'Check OAuth credentials in your backend environment'}`, 'error');
       }
     } finally {
       setConnectingProvider(null);
@@ -199,6 +236,15 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
 
   const handleDisconnect = async (provider: string, name: string) => {
     try {
+      if (isConvexEnabled() && convexClient) {
+        await convexClient.mutation(api.integrations.disconnectIntegration, {
+          organizationId,
+          provider,
+        });
+        showToast(`Disconnected ${name}`, 'info');
+        return;
+      }
+
       if (provider.toLowerCase() === 'github') {
         await apiService.disconnectGitHub();
         setGithubStatus({ is_connected: false, is_active: false });
@@ -215,6 +261,19 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
   const handleSync = async (provider: string) => {
     setSyncingProvider(provider);
     try {
+      if (isConvexEnabled() && convexClient) {
+        if (provider !== 'slack' && provider !== 'github') {
+          showToast(`${provider.toUpperCase()} sync isn't migrated to Convex yet.`, 'info');
+          return;
+        }
+        const res = await convexClient.action(api.integrations.syncIntegration, {
+          organizationId,
+          provider,
+        });
+        showToast(res.message, res.ok ? 'success' : 'error');
+        return;
+      }
+
       if (provider.toLowerCase() === 'github') {
         await apiService.syncGitHubNow();
         const ghSt = await apiService.getGitHubStatus();
@@ -224,8 +283,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
       }
       showToast(`Synchronized ${provider.toUpperCase()} connector!`, 'success');
       onRefreshAll();
-    } catch {
-      showToast(`Triggered background sync polling for ${provider}`, 'info');
+    } catch (err: any) {
+      if (isConvexEnabled()) {
+        showToast(`Sync failed: ${err.message}`, 'error');
+      } else {
+        showToast(`Triggered background sync polling for ${provider}`, 'info');
+      }
     } finally {
       setSyncingProvider(null);
     }
@@ -277,7 +340,11 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
   ];
 
   const showSkeleton = isLoading && integrations.length === 0;
-  const list = integrations.length > 0 ? integrations : disconnectedProviders;
+  const byProvider = new Map(integrations.map((item) => [item.provider, item]));
+  const list = disconnectedProviders.map((base) => {
+    const live = byProvider.get(base.provider);
+    return live ? { ...base, ...live } : base;
+  });
 
   const isConnectorConnected = (conn: IntegrationConnector) => {
     if (conn.provider === 'github' && githubStatus !== null) {
@@ -410,9 +477,9 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({ integrations
               <div className="intg-meta">
                 <div className="intg-meta-item">
                   <span className="intg-meta-num">
-                    {isGitHub ? repoCount : eventsCount.toLocaleString()}
+                    {isGitHub && !isConvexEnabled() ? repoCount : eventsCount.toLocaleString()}
                   </span>
-                  <span className="intg-meta-key">{isGitHub ? 'Repositories' : 'Events'}</span>
+                  <span className="intg-meta-key">{isGitHub && !isConvexEnabled() ? 'Repositories' : 'Events'}</span>
                 </div>
                 <div className="intg-meta-divider" />
                 <div className="intg-meta-item">

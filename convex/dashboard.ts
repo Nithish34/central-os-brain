@@ -126,9 +126,24 @@ export const getDashboardSnapshot = query({
       integrations: integrations.map((i) => ({
         id: i._id,
         provider: i.provider,
-        name: i.provider.toUpperCase(),
+        name:
+          i.provider === "slack"
+            ? "Slack Enterprise"
+            : i.provider === "github"
+              ? "GitHub Enterprise"
+              : i.provider === "notion"
+                ? "Notion Knowledge Base"
+                : i.provider === "jira"
+                  ? "Atlassian Jira Cloud"
+                  : i.provider === "teams"
+                    ? "Microsoft Teams"
+                    : i.provider === "gmail"
+                      ? "Google Workspace"
+                      : i.provider.toUpperCase(),
         status: i.status,
         account_id: i.accountId ?? null,
+        account_name: i.accountName ?? null,
+        events_ingested: i.eventsIngested ?? 0,
         last_sync_at: i.lastSyncAt ? new Date(i.lastSyncAt).toISOString() : null,
       })),
       memory: {
