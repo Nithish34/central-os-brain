@@ -1,5 +1,5 @@
 import { createClient, type GenericCtx } from "@convex-dev/better-auth";
-import { convex } from "@convex-dev/better-auth/plugins";
+import { convex, crossDomain } from "@convex-dev/better-auth/plugins";
 import { betterAuth } from "better-auth";
 import { organization } from "better-auth/plugins";
 import { components } from "./_generated/api";
@@ -8,13 +8,15 @@ import authConfig from "./auth.config";
 
 export const authComponent = createClient<DataModel>(components.betterAuth);
 
+const siteUrl = process.env.SITE_URL ?? "http://localhost:5173";
+
 export const createAuth = (
   ctx: GenericCtx<DataModel>,
   { optionsOnly } = { optionsOnly: false },
 ) => {
   return betterAuth({
     logger: { disabled: optionsOnly },
-    baseURL: process.env.SITE_URL ?? "http://localhost:5173",
+    baseURL: siteUrl,
     trustedOrigins: [
       "https://central-os-brain.nithishramesh634.workers.dev",
       "http://localhost:5173",
@@ -34,6 +36,7 @@ export const createAuth = (
         : undefined,
     plugins: [
       organization(),
+      crossDomain({ siteUrl }),
       convex({ authConfig }),
     ],
   });

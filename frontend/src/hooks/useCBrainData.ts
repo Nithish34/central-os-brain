@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { createElement, useEffect, useState } from 'react';
 import { useQuery, useMutation, useAction } from 'convex/react';
 import { convexApi as api } from '../lib/convexApi';
 import { authClient } from '../lib/authClient';
@@ -26,6 +26,17 @@ interface ConvexDashboardSubscriberProps {
   onLoadingChange?: (loading: boolean) => void;
 }
 
+const ActiveOrgSync: React.FC<{ onOrgChange: (orgId: string) => void }> = ({ onOrgChange }) => {
+  const activeOrg = authClient.useActiveOrganization();
+  const orgId = activeOrg.data?.id || 'org-default';
+
+  useEffect(() => {
+    onOrgChange(orgId);
+  }, [orgId, onOrgChange]);
+
+  return null;
+};
+
 export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps> = ({
   onSnapshot,
   onUser,
@@ -33,8 +44,8 @@ export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps>
   onLoadingChange,
 }) => {
   const session = authClient.useSession();
-  const activeOrg = authClient.useActiveOrganization();
-  const orgId = activeOrg.data?.id || 'org-default';
+  const [orgId, setOrgId] = useState<string>('org-default');
+  const isSignedIn = Boolean(session.data?.user);
 
   const snapshot = useQuery(api.dashboard.getDashboardSnapshot, { organizationId: orgId });
 
@@ -50,9 +61,10 @@ export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps>
         avatar_url: u.image || undefined,
       });
     } else if (!session.isPending) {
+      setOrgId('org-default');
       onUser(null);
     }
-  }, [session.data, session.isPending, orgId, activeOrg.data?.name, onUser]);
+  }, [session.data, session.isPending, onUser]);
 
   useEffect(() => {
     if (snapshot === undefined) {
@@ -71,7 +83,7 @@ export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps>
     });
   }, [snapshot, onSnapshot, onLiveChange, onLoadingChange]);
 
-  return null;
+  return isSignedIn ? createElement(ActiveOrgSync, { onOrgChange: setOrgId }) : null;
 };
 
 export function useConvexActions() {
