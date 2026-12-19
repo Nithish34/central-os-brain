@@ -20,7 +20,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_org", ["organizationId"])
-    .index("by_org_status", ["organizationId", "status"]),
+    .index("by_org_status", ["organizationId", "status"])
+    .index("by_org_external", ["organizationId", "externalId"]),
 
   documentChunks: defineTable({
     organizationId: v.string(),

@@ -10,12 +10,16 @@ interface FloatingChatWidgetProps {
   currentView: string;
   onOpenFullChat: () => void;
   onRefreshAll: () => void;
+  organizationId?: string;
+  userId?: string;
 }
 
 export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
   currentView,
   onOpenFullChat,
   onRefreshAll,
+  organizationId = 'org-default',
+  userId = 'default-user',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -63,8 +67,8 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
     try {
       if (isConvexEnabled() && convexClient) {
         const res = await convexClient.action(api.chat.sendMessage, {
-          organizationId: 'org-default',
-          userId: 'default-user',
+          organizationId,
+          userId,
           message: text,
         });
         setMessages((prev) => {

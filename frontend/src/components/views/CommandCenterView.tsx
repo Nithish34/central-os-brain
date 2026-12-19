@@ -17,6 +17,8 @@ import { useToast } from '../ui/ToastContainer';
 interface CommandCenterViewProps {
   onNavigateInbox: () => void;
   onRefreshAll: () => void;
+  organizationId?: string;
+  userId?: string;
 }
 
 const SCRIPT_ACTION_CARDS = [
@@ -58,6 +60,8 @@ const QUICK_PROMPTS = [
 export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   onNavigateInbox,
   onRefreshAll,
+  organizationId = 'org-default',
+  userId = 'default-user',
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputVal, setInputVal] = useState('');
@@ -104,7 +108,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   const loadSessions = async () => {
     try {
       if (isConvexEnabled() && convexClient) {
-        const list = await convexClient.query(api.chatSessions.listSessions, { organizationId: 'org-default', userId: 'default-user' });
+        const list = await convexClient.query(api.chatSessions.listSessions, { organizationId, userId });
         setSessions((list || []).map((s: any) => { const iso = new Date(s.updatedAt).toISOString(); return { session_id: s._id, title: s.title, message_count: 0, last_active: iso, created_at: iso, updated_at: iso }; }));
       } else {
         const data = await apiService.getChatSessions();
@@ -164,8 +168,8 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
         let sid = activeSessionId;
         if (!sid) {
           sid = await convexClient.mutation(api.chatSessions.createSession, {
-            organizationId: 'org-default',
-            userId: 'default-user',
+            organizationId,
+            userId,
             title: query.slice(0, 48),
           });
           if (sid) {
@@ -174,8 +178,8 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
           }
         }
         const res = await convexClient.action(api.chat.sendMessage, {
-          organizationId: 'org-default',
-          userId: 'default-user',
+          organizationId,
+          userId,
           message: query,
           sessionId: sid as any,
         });
@@ -282,7 +286,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
     try {
       const res =
         isConvexEnabled() && convexClient
-          ? { session_id: await convexClient.mutation(api.chatSessions.createSession, { organizationId: 'org-default', userId: 'default-user', title: 'New Conversation' }) }
+          ? { session_id: await convexClient.mutation(api.chatSessions.createSession, { organizationId, userId, title: 'New Conversation' }) }
           : await apiService.createChatSession('New Conversation');
       setActiveSessionId(res.session_id);
       localStorage.setItem('cbos_active_session', res.session_id);

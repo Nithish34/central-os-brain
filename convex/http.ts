@@ -83,6 +83,10 @@ http.route({
       accountName: typeof team.name === "string" ? team.name : undefined,
       accessToken: data.access_token,
     });
+    await ctx.scheduler.runAfter(0, internal.integrations.syncProviderInternal, {
+      organizationId: stateRecord.organizationId,
+      provider: "slack",
+    });
 
     return redirectToIntegrations({ connected: "slack" });
   }),
@@ -163,6 +167,10 @@ http.route({
       accountId,
       accountName,
       accessToken: data.access_token,
+    });
+    await ctx.scheduler.runAfter(0, internal.integrations.syncProviderInternal, {
+      organizationId: stateRecord.organizationId,
+      provider: "github",
     });
 
     return redirectToIntegrations({ connected: "github" });

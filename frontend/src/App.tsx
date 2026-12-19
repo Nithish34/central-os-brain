@@ -262,6 +262,8 @@ export const AppContent: React.FC = () => {
           <CommandCenterView
             onNavigateInbox={() => handleNavigate('inbox')}
             onRefreshAll={refreshAll}
+            organizationId={activeOrgId}
+            userId={userProfile?.id || 'default-user'}
           />
         );
       case 'inbox':
@@ -345,6 +347,8 @@ export const AppContent: React.FC = () => {
           <CommandCenterView
             onNavigateInbox={() => handleNavigate('inbox')}
             onRefreshAll={refreshAll}
+            organizationId={activeOrgId}
+            userId={userProfile?.id || 'default-user'}
           />
         );
     }
@@ -406,6 +410,8 @@ export const AppContent: React.FC = () => {
         currentView={currentView}
         onOpenFullChat={() => handleNavigate('chat')}
         onRefreshAll={refreshAll}
+        organizationId={activeOrgId}
+        userId={userProfile?.id || 'default-user'}
       />
 
       <AuthModal
