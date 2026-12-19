@@ -285,7 +285,13 @@ export const AppContent: React.FC = () => {
           />
         );
       case 'explore':
-        return <ExploreView memory={memory} intelStats={intelStats} />;
+        return (
+          <ExploreView
+            memory={memory}
+            intelStats={intelStats}
+            openConflictsCount={health?.open_conflicts ?? conflicts.filter((c) => c.status === 'open').length}
+          />
+        );
       case 'integrations':
         return (
           <IntegrationsView

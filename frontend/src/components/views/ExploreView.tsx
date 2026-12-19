@@ -19,86 +19,88 @@ import { MemoryData, IntelStats } from '../../types';
 interface ExploreViewProps {
   memory: MemoryData | null;
   intelStats: IntelStats | null;
+  openConflictsCount?: number;
 }
 
-/** Returns a plain-language freshness label given an ISO timestamp string or age hint */
-function freshnessLabel(isoOrAge?: string): { text: string; stale: boolean } {
-  if (!isoOrAge) return { text: 'Freshness unknown', stale: false };
+/** Returns a plain-language freshness label given an ISO timestamp string and optional status */
+function freshnessLabel(iso?: string, status?: string): { text: string; stale: boolean } {
+  const statusStale = status === 'stale' || status === 'review_required';
 
-  // If it looks like an ISO date, compute age
-  const ts = Date.parse(isoOrAge);
-  if (!isNaN(ts)) {
-    const ageMs = Date.now() - ts;
-    const ageDays = Math.floor(ageMs / 86_400_000);
-    if (ageDays === 0) return { text: 'Updated today', stale: false };
-    if (ageDays === 1) return { text: 'Updated yesterday', stale: false };
-    if (ageDays < 7) return { text: `Updated ${ageDays} days ago`, stale: false };
-    if (ageDays < 14) return { text: 'Updated last week', stale: false };
-    const weeks = Math.floor(ageDays / 7);
-    const stale = weeks >= 3;
-    return { text: `From ${weeks} week${weeks > 1 ? 's' : ''} ago${stale ? ' — may be stale' : ''}`, stale };
+  if (iso) {
+    const ts = Date.parse(iso);
+    if (!isNaN(ts)) {
+      const ageMs = Date.now() - ts;
+      const ageDays = Math.max(0, Math.floor(ageMs / 86_400_000));
+      if (ageDays === 0) return { text: statusStale ? 'Updated today — needs review' : 'Updated today', stale: statusStale };
+      if (ageDays === 1) return { text: statusStale ? 'Updated yesterday — needs review' : 'Updated yesterday', stale: statusStale };
+      if (ageDays < 7) return { text: `Updated ${ageDays} days ago${statusStale ? ' — may be stale' : ''}`, stale: statusStale };
+      if (ageDays < 14) return { text: `Updated last week${statusStale ? ' — may be stale' : ''}`, stale: statusStale };
+      const weeks = Math.floor(ageDays / 7);
+      const stale = statusStale || weeks >= 3;
+      return { text: `From ${weeks} week${weeks > 1 ? 's' : ''} ago${stale ? ' — may be stale' : ''}`, stale };
+    }
   }
 
-  return { text: isoOrAge, stale: false };
+  if (statusStale) return { text: 'Needs review', stale: true };
+  return { text: 'Freshness unknown', stale: false };
 }
 
 interface TopicEntry {
+  id: string;
   key: string;
   value: string;
   authority: string;
-  // fabricated recency for demo; real data would carry a timestamp
-  ageHint?: string;
+  source?: string;
+  status?: string;
+  timestamp?: string;
 }
 
-const DEMO_TOPICS: TopicEntry[] = [
-  {
-    key: 'Authentication method',
-    value: 'OAuth2 Client Credentials — migrated from JWT in Q2.',
-    authority: 'Platform Engineering Lead',
-    ageHint: new Date(Date.now() - 2 * 86_400_000).toISOString(),
-  },
-  {
-    key: 'Production deploy schedule',
-    value: 'Tuesdays and Thursdays at 12:00 PM UTC.',
-    authority: 'Release Engineering',
-    ageHint: new Date(Date.now() - 5 * 86_400_000).toISOString(),
-  },
-  {
-    key: 'Enterprise onboarding lead',
-    value: 'Implementation Squad handles all accounts above Rs. 25 lakh ACV.',
-    authority: 'RevOps Lead',
-    ageHint: new Date(Date.now() - 22 * 86_400_000).toISOString(),
-  },
-  {
-    key: 'Refund policy',
-    value: 'Full refund within 14 days of purchase; partial credit up to 30 days.',
-    authority: 'Finance & Legal',
-    ageHint: new Date(Date.now() - 3 * 86_400_000).toISOString(),
-  },
-  {
-    key: 'API rate limits',
-    value: '1 000 requests per minute per organisation on Standard; 10 000 on Enterprise.',
-    authority: 'Platform Engineering',
-    ageHint: new Date(Date.now() - 18 * 86_400_000).toISOString(),
-  },
-];
-
-export const ExploreView: React.FC<ExploreViewProps> = ({ memory, intelStats }) => {
+export const ExploreView: React.FC<ExploreViewProps> = ({ memory, intelStats, openConflictsCount }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const sourceTopics: TopicEntry[] = useMemo(() => {
-    if (memory?.company_context && memory.company_context.length > 0) {
-      return memory.company_context.map((c, i) => ({
-        key: c.key,
-        value: c.value,
-        authority: c.authority,
-        // Real memory items don't carry timestamps in the current API shape;
-        // we cycle through demo ages so the UI looks lived-in
-        ageHint: DEMO_TOPICS[i % DEMO_TOPICS.length]?.ageHint,
-      }));
+    const items: TopicEntry[] = [];
+
+    if (memory?.long_term && memory.long_term.length > 0) {
+      for (const d of memory.long_term) {
+        items.push({
+          id: `doc-${d.id}`,
+          key: d.title,
+          value: d.content,
+          authority: d.owner || d.source,
+          source: d.source,
+          status: d.status,
+          timestamp: d.timestamp,
+        });
+      }
     }
-    return DEMO_TOPICS;
+
+    if (memory?.short_term && memory.short_term.length > 0) {
+      for (const e of memory.short_term) {
+        items.push({
+          id: `evt-${e.id}`,
+          key: e.title,
+          value: e.content,
+          authority: e.owner || e.source,
+          source: e.source,
+          timestamp: e.timestamp,
+        });
+      }
+    }
+
+    if (items.length === 0 && memory?.company_context && memory.company_context.length > 0) {
+      for (const c of memory.company_context) {
+        items.push({
+          id: `ctx-${c.key}`,
+          key: c.key,
+          value: c.value,
+          authority: c.authority,
+        });
+      }
+    }
+
+    return items;
   }, [memory]);
 
   const filtered = useMemo(() => {
@@ -108,11 +110,12 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ memory, intelStats }) 
       (t) =>
         t.key.toLowerCase().includes(q) ||
         t.value.toLowerCase().includes(q) ||
-        t.authority.toLowerCase().includes(q)
+        t.authority.toLowerCase().includes(q) ||
+        (t.source || '').toLowerCase().includes(q)
     );
   }, [sourceTopics, searchQuery]);
 
-  const conflictsFound = intelStats?.conflict_detection?.conflicts_found ?? 0;
+  const conflictsFound = openConflictsCount ?? intelStats?.conflict_detection?.conflicts_found ?? 0;
 
   return (
     <div className="view-container explore-view">
@@ -177,19 +180,23 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ memory, intelStats }) 
         {filtered.length === 0 ? (
           <div className="explore-empty">
             <BookOpen size={28} className="explore-empty-icon" />
-            <p>No matching topics found. Try different words or ask via the Ask view.</p>
+            <p>
+              {sourceTopics.length === 0
+                ? 'No knowledge items indexed yet. Connect integrations or ingest documents to populate this view.'
+                : 'No matching topics found. Try different words or ask via the Ask view.'}
+            </p>
           </div>
         ) : (
           <div className="explore-topic-list">
             {filtered.map((topic) => {
-              const freshness = freshnessLabel(topic.ageHint);
-              const isExpanded = expandedKey === topic.key;
+              const freshness = freshnessLabel(topic.timestamp, topic.status);
+              const isExpanded = expandedId === topic.id;
 
               return (
                 <div
-                  key={topic.key}
+                  key={topic.id}
                   className={`explore-topic-card ${isExpanded ? 'expanded' : ''} ${freshness.stale ? 'stale' : ''}`}
-                  onClick={() => setExpandedKey(isExpanded ? null : topic.key)}
+                  onClick={() => setExpandedId(isExpanded ? null : topic.id)}
                 >
                   <div className="explore-topic-main">
                     <div className="explore-topic-content">
@@ -210,14 +217,24 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ memory, intelStats }) 
                     <div className="explore-topic-expanded anim-fade-in">
                       <div className="explore-verified-by">
                         <CheckCircle size={12} className="explore-verified-icon" />
-                        <span>Verified by <strong>{topic.authority}</strong></span>
+                        <span>
+                          {topic.source ? (
+                            <>
+                              Source: <strong>{topic.source}</strong> · Verified by <strong>{topic.authority}</strong>
+                            </>
+                          ) : (
+                            <>
+                              Verified by <strong>{topic.authority}</strong>
+                            </>
+                          )}
+                        </span>
                       </div>
                       {freshness.stale && (
                         <div className="explore-stale-notice">
                           <AlertCircle size={12} />
                           <span>
-                            This information is from a few weeks ago and may have changed. Check
-                            with the team before relying on it.
+                            This information may be outdated or flagged for review. Check with the
+                            team before relying on it.
                           </span>
                         </div>
                       )}

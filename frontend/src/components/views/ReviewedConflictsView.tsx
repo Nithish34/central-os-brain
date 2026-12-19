@@ -25,75 +25,6 @@ interface ReviewedConflictsViewProps {
   onRefreshAll?: () => void;
 }
 
-// Fallback demo items to ensure the view looks lived-in and rich even before the user's first triage
-const SEEDED_REVIEWED_ITEMS: Conflict[] = [
-  {
-    id: 'conf-resolved-01',
-    title: 'Webhook HMAC-SHA256 Signature Specification',
-    severity: 'high',
-    domain: 'Platform Engineering',
-    document_id: 'doc-payments',
-    evidence_ids: ['evt-slack-webhook', 'evt-gh-pr-412'],
-    old_claim: 'Webhooks utilize static Authorization header with Bearer token authentication.',
-    new_claim: 'Webhooks migrated to HMAC-SHA256 signature in X-Signature header with rotating secret.',
-    recommended_update: 'Update payments documentation to specify HMAC-SHA256 signature verification.',
-    business_impact: 'Third-party webhook integrations failing due to credential mismatch.',
-    owner: 'Platform Engineering Lead',
-    status: 'approved',
-    confidence: 96,
-    contradiction_score: 0.94,
-    target_repo: 'acme-corp/payment-service',
-    target_file_path: 'docs/webhooks.md',
-    recommended_diff:
-      '--- a/docs/webhooks.md\n+++ b/docs/webhooks.md\n@@ -14,3 +14,3 @@\n-Auth: Static Bearer token in Authorization header\n+Auth: HMAC-SHA256 signature in X-Signature header with rotating secret',
-    resolved_by: 'Sarah Jenkins (Platform Lead)',
-    resolved_at: new Date(Date.now() - 1000 * 60 * 60 * 4).toISOString(),
-  },
-  {
-    id: 'conf-resolved-02',
-    title: 'Cache Cluster Infrastructure Drift: Redis 7.2',
-    severity: 'high',
-    domain: 'Infrastructure',
-    document_id: 'doc-infra-cache',
-    evidence_ids: ['evt-infra-announcement'],
-    old_claim: 'Primary cache layer runs on Redis 6.2 standalone instances.',
-    new_claim: 'Primary cache cluster migrated to Redis 7.2 cluster topology.',
-    recommended_update: 'Update infrastructure manifest to document Redis 7.2 cluster topology.',
-    business_impact: 'Operational tooling may fail due to incompatible cluster connection strings.',
-    owner: 'Site Reliability Engineering',
-    status: 'approved',
-    confidence: 91,
-    contradiction_score: 0.89,
-    target_repo: 'acme-corp/infra-manifests',
-    target_file_path: 'terraform/redis.tf',
-    recommended_diff:
-      '--- a/terraform/redis.tf\n+++ b/terraform/redis.tf\n@@ -8,2 +8,2 @@\n-engine_version = "6.2"\n+engine_version = "7.2"',
-    resolved_by: 'Alex Rivera (Staff SRE)',
-    resolved_at: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(),
-  },
-  {
-    id: 'conf-resolved-03',
-    title: 'Deprecated JWT Auth in Staging Gateway',
-    severity: 'medium',
-    domain: 'Security & Auth',
-    document_id: 'doc-auth-staging',
-    evidence_ids: ['evt-sec-chat'],
-    old_claim: 'Staging environment supports legacy JWT token fallback for internal test harnesses.',
-    new_claim: 'All legacy JWT token fallback disabled; OAuth2 client credentials required.',
-    recommended_update: 'Update staging setup instructions to remove JWT test fallback note.',
-    business_impact: 'Dev test suites running against staging experience 401 unauthorized errors.',
-    owner: 'Security Engineering',
-    status: 'rejected',
-    confidence: 84,
-    contradiction_score: 0.81,
-    target_repo: 'acme-corp/auth-service',
-    target_file_path: 'README.md',
-    recommended_diff: '',
-    resolved_by: 'Marcus Vance (Security Director)',
-    resolved_at: new Date(Date.now() - 1000 * 60 * 60 * 52).toISOString(),
-  },
-];
-
 function formatTimeAgo(iso?: string): string {
   if (!iso) return 'Recently';
   const ms = Date.now() - Date.parse(iso);
@@ -116,20 +47,14 @@ export const ReviewedConflictsView: React.FC<ReviewedConflictsViewProps> = ({
   const [severityFilter, setSeverityFilter] = useState<string>('all');
   const [domainFilter, setDomainFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'score'>('newest');
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set(['conf-resolved-01']));
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
-  // Combine real reviewed conflicts from API with demo seeded history
+  // Show only real reviewed conflicts from API
   const reviewedItems: Conflict[] = useMemo(() => {
-    const realReviewed = conflicts.filter((c) => {
+    return conflicts.filter((c) => {
       const s = (c.status || '').toLowerCase();
       return s === 'approved' || s === 'resolved' || s === 'rejected' || s === 'dismissed';
     });
-
-    const realIds = new Set(realReviewed.map((r) => r.id));
-    const supplemental = SEEDED_REVIEWED_ITEMS.filter((s) => !realIds.has(s.id));
-
-    // Place real reviewed items at the very top
-    return [...realReviewed, ...supplemental];
   }, [conflicts]);
 
   // Extract unique domains for dropdown
@@ -285,7 +210,7 @@ export const ReviewedConflictsView: React.FC<ReviewedConflictsViewProps> = ({
           </div>
           <div className="reviewed-metric-data">
             <label>Knowledge Sync Rate</label>
-            <strong>{totalCount > 0 ? Math.round((approvedCount / totalCount) * 100) : 100}%</strong>
+            <strong>{totalCount > 0 ? `${Math.round((approvedCount / totalCount) * 100)}%` : '—'}</strong>
           </div>
         </div>
       </div>
@@ -389,13 +314,15 @@ export const ReviewedConflictsView: React.FC<ReviewedConflictsViewProps> = ({
       {filteredItems.length === 0 ? (
         <div className="reviewed-empty">
           <Inbox size={32} className="reviewed-empty-icon" />
-          <h3>No matching reviewed conflicts</h3>
+          <h3>
+            {totalCount === 0 ? 'No reviewed conflicts yet' : 'No matching reviewed conflicts'}
+          </h3>
           <p>
-            {searchQuery || statusFilter !== 'all' || severityFilter !== 'all'
+            {searchQuery || statusFilter !== 'all' || severityFilter !== 'all' || domainFilter !== 'all'
               ? 'No conflicts match your active search and filter criteria. Try clearing filters.'
               : 'No conflicts have been approved or dismissed yet. Review open contradictions to populate history.'}
           </p>
-          {searchQuery || statusFilter !== 'all' || severityFilter !== 'all' ? (
+          {searchQuery || statusFilter !== 'all' || severityFilter !== 'all' || domainFilter !== 'all' ? (
             <button className="reviewed-empty-action" onClick={handleResetFilters}>
               Reset Filters
             </button>

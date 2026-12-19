@@ -127,8 +127,30 @@ export interface CompanyContextItem {
   authority: string;
 }
 
+export interface MemoryShortTermItem {
+  id: string;
+  source: string;
+  title: string;
+  content: string;
+  owner?: string;
+  timestamp?: string;
+}
+
+export interface MemoryLongTermItem {
+  id: string;
+  source: string;
+  title: string;
+  content: string;
+  owner?: string;
+  status?: string;
+  timestamp?: string;
+}
+
 export interface MemoryData {
-  company_context: CompanyContextItem[];
+  company_context?: CompanyContextItem[];
+  short_term?: MemoryShortTermItem[];
+  long_term?: MemoryLongTermItem[];
+  company_context_keys?: string[];
 }
 
 export interface PipelineComponent {

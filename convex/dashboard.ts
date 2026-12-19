@@ -147,21 +147,28 @@ export const getDashboardSnapshot = query({
         last_sync_at: i.lastSyncAt ? new Date(i.lastSyncAt).toISOString() : null,
       })),
       memory: {
-        short_term: events.slice(0, 10).map((e) => ({
-          id: e._id,
-          source: e.source,
-          title: e.title,
-          content: e.content,
-          timestamp: new Date(e.occurredAt).toISOString(),
-        })),
-        long_term: documents.map((d) => ({
-          id: d._id,
-          source: d.source,
-          title: d.title,
-          content: d.content,
-          owner: d.owner,
-          status: d.status,
-        })),
+        short_term: [...events]
+          .sort((a, b) => b.occurredAt - a.occurredAt)
+          .slice(0, 10)
+          .map((e) => ({
+            id: e._id,
+            source: e.source,
+            title: e.title,
+            content: e.content,
+            owner: e.owner,
+            timestamp: new Date(e.occurredAt).toISOString(),
+          })),
+        long_term: [...documents]
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .map((d) => ({
+            id: d._id,
+            source: d.source,
+            title: d.title,
+            content: d.content,
+            owner: d.owner,
+            status: d.status,
+            timestamp: new Date(d.updatedAt).toISOString(),
+          })),
         company_context_keys: [],
       },
     };
