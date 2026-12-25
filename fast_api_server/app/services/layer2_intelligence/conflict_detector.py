@@ -2,6 +2,7 @@ import os
 import re
 import math
 import json
+import time
 import uuid
 import hashlib
 import logging
@@ -16,6 +17,7 @@ from app.models.event import CompanyEvent
 from app.models.conflict import Conflict, ConflictEvidence
 from app.models.agent import AgentProfile
 from app.core.config import settings
+from app.core.posthog import capture_ai_generation
 from app.services.layer2_intelligence.rag_engine import RAGEngineService
 from app.services.layer1_data.vector_store import VectorStoreService
 from app.services.layer1_data.knowledge_graph import KnowledgeGraphService
@@ -364,11 +366,29 @@ class ConflictDetectorService:
             "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
         }
 
+        trace_id = str(uuid.uuid4())
+        started_at = time.perf_counter()
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(url, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                candidates = data.get("candidates") or []
+                text = candidates[0]["content"]["parts"][0]["text"]
+                usage = data.get("usageMetadata") or {}
+                capture_ai_generation(
+                    trace_id=trace_id,
+                    model=target_model,
+                    provider="gemini",
+                    ai_input=[{"role": "user", "content": prompt}],
+                    ai_output_choices=[{"role": "assistant", "content": text}],
+                    input_tokens=usage.get("promptTokenCount"),
+                    output_tokens=usage.get("candidatesTokenCount"),
+                    latency_s=time.perf_counter() - started_at,
+                    http_status=resp.status_code,
+                    temperature=payload["generationConfig"]["temperature"],
+                    stop_reason=candidates[0].get("finishReason"),
+                    span_name="conflict_arbitration",
+                )
                 parsed = json.loads(text)
                 if parsed.get("classification") == "CONTRADICTORY":
                     parsed["similarity"] = sim

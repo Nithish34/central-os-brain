@@ -1,3 +1,5 @@
+import { captureAIGeneration } from "./posthog";
+
 export async function embedTextGemini(text: string, dimensions = 768): Promise<number[]> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (apiKey) {
@@ -28,12 +30,25 @@ export async function embedTextGemini(text: string, dimensions = 768): Promise<n
   return deterministicHashEmbed(text, dimensions);
 }
 
+export interface GeminiObservabilityContext {
+  distinctId?: string;
+  sessionId?: string;
+  spanName?: string;
+}
+
 export async function generateChatCompletionGemini(
   systemPrompt: string,
   userMessage: string,
+  observability?: GeminiObservabilityContext,
 ): Promise<string | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
+
+  const traceId =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `trace-${Date.now()}`;
+  const startedAt = Date.now();
 
   for (const model of ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-2.0-flash"]) {
     try {
@@ -50,10 +65,38 @@ export async function generateChatCompletionGemini(
       );
       if (resp.ok) {
         const data = (await resp.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+            finishReason?: string;
+          }>;
+          usageMetadata?: {
+            promptTokenCount?: number;
+            candidatesTokenCount?: number;
+          };
         };
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text) return text;
+        const candidate = data.candidates?.[0];
+        const text = candidate?.content?.parts?.[0]?.text;
+        if (text) {
+          await captureAIGeneration({
+            traceId,
+            model,
+            provider: "gemini",
+            distinctId: observability?.distinctId,
+            sessionId: observability?.sessionId,
+            spanName: observability?.spanName ?? "convex_chat_completion",
+            latencySeconds: (Date.now() - startedAt) / 1000,
+            httpStatus: resp.status,
+            inputTokens: data.usageMetadata?.promptTokenCount,
+            outputTokens: data.usageMetadata?.candidatesTokenCount,
+            stopReason: candidate?.finishReason,
+            aiInput: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userMessage },
+            ],
+            aiOutputChoices: [{ role: "assistant", content: text }],
+          });
+          return text;
+        }
       }
     } catch {
       // try next model in cascade

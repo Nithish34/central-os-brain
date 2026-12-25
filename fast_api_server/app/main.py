@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 
 from app.core.config import settings, ROOT_DIR
 from app.core.database import init_db, SessionLocal
+from app.core.posthog import shutdown_posthog
 from app.core.middleware import (
     SecurityHeadersMiddleware,
     CSRFMiddleware,
@@ -79,7 +80,10 @@ async def lifespan(app: FastAPI):
             reset_and_seed_db(db)
     finally:
         db.close()
-    yield
+    try:
+        yield
+    finally:
+        shutdown_posthog()
 
 
 app = FastAPI(

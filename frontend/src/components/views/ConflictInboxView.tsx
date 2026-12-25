@@ -128,7 +128,7 @@ export const ConflictInboxView: React.FC<ConflictInboxViewProps> = ({
       } else {
         await apiService.approveConflict(selectedConflict.id);
       }
-      trackEvent('conflict_approved', { conflict_id: selectedConflict.id });
+      trackEvent('conflict_approved', { conflict_id: selectedConflict.id, source: 'ui' });
       showToast(`✅ Confirmed — knowledge base updated.`, 'success');
       onRefreshAll();
       if (onNavigateReviewed) {
@@ -155,7 +155,7 @@ export const ConflictInboxView: React.FC<ConflictInboxViewProps> = ({
       } else {
         await apiService.rejectConflict(selectedConflict.id);
       }
-      trackEvent('conflict_rejected', { conflict_id: selectedConflict.id });
+      trackEvent('conflict_rejected', { conflict_id: selectedConflict.id, source: 'ui' });
       showToast(`Dismissed — no changes were made.`, 'warning');
       onRefreshAll();
     } catch (err: any) {

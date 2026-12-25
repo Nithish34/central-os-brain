@@ -104,7 +104,8 @@ class Settings(BaseSettings):
 
     # LLM, Embeddings, Vector Store & Knowledge Graph
     POSTHOG_PROJECT_TOKEN: Optional[str] = None
-    POSTHOG_HOST: Optional[str] = None
+    POSTHOG_HOST: Optional[str] = "https://us.i.posthog.com"
+    POSTHOG_PRIVACY_MODE: bool = True
     GEMINI_API_KEY: Optional[str] = None
     LLM_MODEL: str = "gemini-3.1-flash-lite"
     EMBEDDING_PROVIDER: str = "gemini"

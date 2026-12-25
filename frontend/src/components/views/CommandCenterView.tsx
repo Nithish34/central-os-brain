@@ -197,7 +197,11 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
           }
           return updated;
         });
-        trackEvent('chat_query', { backend: 'convex', citations: res.citations?.length || 0 });
+        trackEvent('chat_query', {
+          backend: 'convex',
+          surface: 'command_center',
+          citations: res.citations?.length || 0,
+        });
         loadSessions();
         setLoading(false);
         return;
@@ -238,6 +242,12 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             setActiveSessionId(data.session_id);
             localStorage.setItem('cbos_active_session', data.session_id);
           }
+          trackEvent('chat_query', {
+            backend: 'fastapi',
+            surface: 'command_center',
+            engine: data.engine,
+            citations: Array.isArray(data.sources) ? data.sources.length : 0,
+          });
           loadSessions();
 
           if (['approve', 'reject', 'reopen', 'reset', 'assign', 'owner', 'severity', 'risk'].some((kw) => query.toLowerCase().includes(kw))) {

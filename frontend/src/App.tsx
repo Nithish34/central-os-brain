@@ -14,7 +14,7 @@ import { FloatingChatWidget } from './components/chat/FloatingChatWidget';
 import { AuthModal } from './components/auth/AuthModal';
 import { AuthPage } from './components/auth/AuthPage';
 import { apiService, setAuthToken } from './services/api';
-import { identifyUser, resetAnalytics, trackEvent } from './lib/posthog';
+import { identifyUser, resetAnalytics, trackEvent, trackViewChange } from './lib/posthog';
 import { isConvexEnabled } from './lib/backendMode';
 import { authClient } from './lib/authClient';
 import { ConvexDashboardSubscriber } from './hooks/useCBrainData';
@@ -86,6 +86,8 @@ export const AppContent: React.FC = () => {
       apiService.getProfile().then((user) => {
         if (user) {
           setUserProfile(user);
+          identifyUser(user);
+          trackEvent('auth_success', { method: 'oauth_token', view: 'chat' });
           window.history.replaceState({}, document.title, window.location.pathname + '#chat');
           handleNavigate('chat');
         }
@@ -113,6 +115,8 @@ export const AppContent: React.FC = () => {
               setAuthToken(data.access_token);
             }
             setUserProfile(data.user);
+            identifyUser(data.user);
+            trackEvent('auth_success', { method: 'oauth_google', view: 'chat' });
             window.history.replaceState({}, document.title, window.location.pathname + '#chat');
             handleNavigate('chat');
           }
@@ -124,12 +128,20 @@ export const AppContent: React.FC = () => {
     }
   }, []);
 
+  // Keep PostHog identity synced across login, OAuth, and session restore (FastAPI & Convex)
+  useEffect(() => {
+    if (userProfile?.id) {
+      identifyUser(userProfile);
+    }
+  }, [userProfile]);
+
   // Hash change listener
   useEffect(() => {
     const handleHashChange = () => {
       // No hash = user navigated back to root → show landing page
       const hash = window.location.hash.replace('#', '') || 'landing';
       setCurrentView(hash);
+      trackViewChange(hash);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
     window.addEventListener('hashchange', handleHashChange);
@@ -139,7 +151,7 @@ export const AppContent: React.FC = () => {
   const handleNavigate = (view: string) => {
     window.location.hash = `#${view}`;
     setCurrentView(view);
-    trackEvent('view_changed', { view });
+    trackViewChange(view);
   };
 
   // Fetch all domain data

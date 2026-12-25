@@ -98,6 +98,7 @@ export const dispatchExternalWorkflows = internalAction({
       conflict_id: args.conflictId,
       title: args.title,
       audit_export_path: auditPath,
+      source: "convex_server",
     });
   },
 });

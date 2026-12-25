@@ -16,7 +16,7 @@
   - Embeddings: Gemini `gemini-embedding-001` (768 dims) with deterministic normalized hash fallback.
   - Knowledge Graph: Neo4j 5.x driver (`KnowledgeGraphService`) with SQL fallback.
 - **Frontend**: React 19, TypeScript 5, Vite 6 (`frontend/package.json`), Lucide icons, hash-based SPA routing.
-- **Deployment Configs Present**: `Procfile`, `fly.toml`, `railway.json`, `render.yaml`, `DEPLOYMENT.md`.
+- **Deployment Target**: **Convex** (backend) + **Cloudflare Pages** (frontend). See `DEPLOYMENT.md`.
 
 ---
 
@@ -48,7 +48,7 @@ C-Brain is organized into 6 conceptual layers (Layers 0–5) plus a React SPA da
 | `frontend/src/` | React SPA (`App.tsx`, `services/api.ts`, `types/index.ts`, `components/views/`, `components/landing/`, `components/auth/`, `components/chat/`, `components/settings/`, `components/layout/`, `components/ui/`) |
 | `data/` | Baseline demo JSON fixtures (`agents.json`, `conflicts.json`, `documents.json`, `events.json`) |
 | `docs/` | `ARCHITECTURE.md`, `CHATBOT_ARCHITECTURE.md`, `PITCH.md`, `PROTOTYPE_ROADMAP.md`, `PROJECT_UNDERSTANDING.md` |
-| `scripts/` | Deployment (`deploy.sh`, `deploy.ps1`) and verification/seed scripts |
+| `scripts/` | Verification and seed scripts |
 
 ---
 
@@ -102,7 +102,7 @@ C-Brain is organized into 6 conceptual layers (Layers 0–5) plus a React SPA da
 ---
 
 ## Still Unclear (Pending User Confirmation on Suggested Changes)
-1. **Deployment Target & Neo4j**: Multiple platform configs exist (`fly.toml`, `railway.json`, `render.yaml`, `Procfile`). Suggested: standardize on **Fly.io** (`fly.toml` with `app` + `worker` processes) + Supabase Postgres (`pgvector`) + Redis, and either configure AuraDB (`NEO4J_URI`) or keep the SQL fallback.
+1. **Neo4j**: Either configure AuraDB (`NEO4J_URI`) for local FastAPI runs or keep the SQL fallback.
 2. **S3 / MinIO Telemetry Stub**: `fast_api_server/app/api/v1/endpoints/data_foundation.py` returns a static `"s3_minio"` block without an S3 client. Suggested: remove the stubbed `s3_minio` block from `/data-foundation` until object storage is actually implemented.
 3. **Brand Name Cleanup**: Codebase still contains `Company Brain OS` (FastAPI title, `README.md`, `docs/`) and `Axiom` (`axiom_logo.jpg`, `axiom/fix-docs-*` branch prefix, UI copy). Suggested: rename user-facing titles/strings/branch prefixes to **C-Brain**.
 4. **Unused Legacy Files**: `frontend/legacy/` and `fast_api_server/app/integrations/connectors/stubs.py` are no longer imported. Suggested: delete both after confirming no external scripts depend on them.

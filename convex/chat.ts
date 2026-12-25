@@ -182,7 +182,11 @@ export const sendMessage = action({
         .join("\n");
 
       answer =
-        (await generateChatCompletionGemini(systemPrompt, args.message)) ??
+        (await generateChatCompletionGemini(systemPrompt, args.message, {
+          distinctId: args.userId,
+          sessionId: args.sessionId,
+          spanName: "convex_chat_completion",
+        })) ??
         (summaryText
           ? `Based on your connected workspace records:\n\n${summaryText}`
           : `Based on C-Brain records:\n${chunkText}`);

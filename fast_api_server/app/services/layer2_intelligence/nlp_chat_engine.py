@@ -6,10 +6,10 @@ import time
 import uuid
 import httpx
 from datetime import datetime
-from posthog import Posthog
 from typing import List, Dict, Any, Optional, Tuple, AsyncGenerator
 from sqlalchemy.orm import Session
 from app.core.config import settings
+from app.core.posthog import capture_ai_generation
 from app.models.conflict import Conflict
 from app.models.event import CompanyEvent
 from app.models.document import Document
@@ -22,15 +22,6 @@ from app.services.layer2_intelligence.rag_engine import RAGEngineService
 
 
 logger = logging.getLogger(__name__)
-posthog_client = (
-    Posthog(settings.POSTHOG_PROJECT_TOKEN, host=settings.POSTHOG_HOST, privacy_mode=False)
-    if settings.POSTHOG_PROJECT_TOKEN
-    else None
-)
-if not posthog_client and settings.ENVIRONMENT != "production":
-    logger.warning(
-        "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured"
-    )
 
 
 def _pct(val: Any) -> int:
@@ -390,42 +381,34 @@ Live System Telemetry: {open_count} Open Conflicts | {approved_count} Approved C
                             parts = candidates_list[0].get("content", {}).get("parts", [])
                             text = "".join(p.get("text", "") for p in parts).strip()
                             if text:
-                                if posthog_client:
-                                    usage = data.get("usageMetadata") or {}
-                                    ai_input = [{"role": "system", "content": system_ctx}]
-                                    ai_input.extend(
-                                        {
-                                            "role": "assistant" if turn["role"] == "model" else "user",
-                                            "content": "".join(
-                                                part.get("text", "") for part in turn["parts"]
-                                            ),
-                                        }
-                                        for turn in contents
-                                    )
-                                    capture_kwargs = {
-                                        "event": "$ai_generation",
-                                        "properties": {
-                                            "$ai_trace_id": trace_id,
-                                            "$ai_session_id": session_id,
-                                            "$ai_model": target,
-                                            "$ai_provider": "gemini",
-                                            "$ai_input": ai_input,
-                                            "$ai_output_choices": [{"role": "assistant", "content": text}],
-                                            "$ai_input_tokens": usage.get("promptTokenCount"),
-                                            "$ai_output_tokens": usage.get("candidatesTokenCount"),
-                                            "$ai_latency": time.perf_counter() - started_at,
-                                            "$ai_http_status": res.status_code,
-                                            "$ai_temperature": payload["generationConfig"]["temperature"],
-                                            "$ai_max_tokens": payload["generationConfig"]["maxOutputTokens"],
-                                            "$ai_stop_reason": candidates_list[0].get("finishReason"),
-                                        },
+                                usage = data.get("usageMetadata") or {}
+                                ai_input = [{"role": "system", "content": system_ctx}]
+                                ai_input.extend(
+                                    {
+                                        "role": "assistant" if turn["role"] == "model" else "user",
+                                        "content": "".join(
+                                            part.get("text", "") for part in turn["parts"]
+                                        ),
                                     }
-                                    if distinct_id:
-                                        capture_kwargs["distinct_id"] = distinct_id
-                                    try:
-                                        posthog_client.capture_ai(**capture_kwargs)
-                                    except Exception:
-                                        logger.exception("Failed to capture Gemini AI observability event")
+                                    for turn in contents
+                                )
+                                capture_ai_generation(
+                                    trace_id=trace_id,
+                                    session_id=session_id,
+                                    distinct_id=distinct_id,
+                                    model=target,
+                                    provider="gemini",
+                                    ai_input=ai_input,
+                                    ai_output_choices=[{"role": "assistant", "content": text}],
+                                    input_tokens=usage.get("promptTokenCount"),
+                                    output_tokens=usage.get("candidatesTokenCount"),
+                                    latency_s=time.perf_counter() - started_at,
+                                    http_status=res.status_code,
+                                    temperature=payload["generationConfig"]["temperature"],
+                                    max_tokens=payload["generationConfig"]["maxOutputTokens"],
+                                    stop_reason=candidates_list[0].get("finishReason"),
+                                    span_name="chat_completion",
+                                )
                                 return text, target
                     last_err = f"HTTP {res.status_code} on {target}: {res.text[:200]}"
                 except Exception as req_exc:

@@ -104,11 +104,8 @@ The product loop runs in **FastAPI**.
 │
 ├── data/                     # Seed documents, events, conflicts, agents
 ├── docs/                     # Architecture, pitch, chatbot, roadmap
-├── scripts/                  # Seed, smoke tests, deploy helpers
-├── requirements.txt
-├── render.yaml               # Render
-├── railway.json              # Railway
-└── fly.toml                  # Fly.io
+├── scripts/                  # Seed and smoke tests
+└── requirements.txt
 ```
 
 FastAPI serves the built SPA from `frontend/dist` (falls back to `frontend/`) and mounts the API at `/api/v1` and `/api`.
@@ -204,11 +201,11 @@ python scripts/test_live_api.py
 
 ---
 
-## Cloud deployment
+## Production deployment
 
-Blueprints: [`render.yaml`](./render.yaml), [`railway.json`](./railway.json), [`fly.toml`](./fly.toml), [`Procfile`](./Procfile).
+Production deploys use **Convex** (backend) and **Cloudflare Pages** (frontend).
 
-Step-by-step notes: [`DEPLOYMENT.md`](./DEPLOYMENT.md). Treat that guide’s Neo4j / root `docker-compose` sections as target infrastructure; the running app is FastAPI plus the built React SPA against PostgreSQL (and Redis when configured).
+Step-by-step instructions: [`DEPLOYMENT.md`](./DEPLOYMENT.md).
 
 ---
 

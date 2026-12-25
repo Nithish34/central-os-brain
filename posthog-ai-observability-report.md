@@ -1,31 +1,47 @@
-# PostHog AI Observability setup
+# PostHog Complete Integration Report
 
-## What changed
+## Summary of Changes
 
-- Selected the **manual-capture** integration because the production application calls the Gemini REST API directly through `httpx`; no vendor LLM SDK wraps the production generation path.
-- Added `posthog~=8.0` to `requirements.txt` without changing any existing dependency versions.
-- Added optional `POSTHOG_PROJECT_TOKEN` and `POSTHOG_HOST` settings to the FastAPI configuration and configured both in the project `.env`.
-- Instrumented `fast_api_server/app/services/layer2_intelligence/nlp_chat_engine.py` to send a `$ai_generation` event after each successful Gemini REST response via `capture_ai()`.
-- Propagated the existing chat `session_id` as `$ai_session_id`, creates one UUID trace per chat turn as `$ai_trace_id`, and uses the authenticated application's existing user ID as the PostHog distinct ID when one is available. Unauthenticated requests remain anonymous.
-- Captured Gemini model, provider, input and output messages, token counts when returned by Gemini, latency, HTTP status, temperature, maximum output tokens, and finish reason. The existing autonomous action path is not registered as an LLM tool with Gemini, so no `$ai_span` events were added.
-- Added `.posthog-wizard-cache/.posthog-ai.json` for downstream Wizard handoff.
+### 1. Python SDK & FastAPI (`fast_api_server/`)
+- Installed `posthog==8.20.1` (matching `posthog~=8.0` in `requirements.txt`) into `.venv`.
+- Added `POSTHOG_PRIVACY_MODE: bool = True` and defaulted `POSTHOG_HOST` to `https://us.i.posthog.com` in `fast_api_server/app/core/config.py`.
+- Created shared helper `fast_api_server/app/core/posthog.py` providing:
+  - Lazily initialized singleton `get_posthog_client()`
+  - `capture_ai_generation(...)` helper that explicitly omits `$ai_input` and `$ai_output_choices` when `POSTHOG_PRIVACY_MODE` is `true`
+  - `shutdown_posthog()` to flush queued events cleanly
+- Wired `shutdown_posthog()` into the FastAPI `lifespan` teardown in `fast_api_server/app/main.py`.
+- Refactored `NLPChatEngine._call_gemini` (`fast_api_server/app/services/layer2_intelligence/nlp_chat_engine.py`) to use `capture_ai_generation(...)` (`span_name="chat_completion"`).
+- Instrumented `ConflictDetectorService._call_llm_arbiter` (`fast_api_server/app/services/layer2_intelligence/conflict_detector.py`) to emit `$ai_generation` events (`span_name="conflict_arbitration"`).
 
-## How to verify
+### 2. Frontend (`frontend/`)
+- Created `frontend/.env` (gitignored) with `VITE_POSTHOG_KEY` and `VITE_POSTHOG_HOST` so Vite loads PostHog config.
+- Added `ImportMetaEnv` declarations in `frontend/src/vite-env.d.ts`.
+- Hardened `frontend/src/lib/posthog.ts` with a dev-mode warning when `VITE_POSTHOG_KEY` is missing, duplicate-`identify` prevention, `trackViewChange()` dedup, and proper reset on sign-out.
+- Updated `frontend/src/App.tsx`:
+  - Added a `useEffect` synced to `userProfile` to identify users across password login, OAuth token/code callbacks, FastAPI reload restore, and Convex session restore.
+  - Emitted `auth_success` on OAuth callbacks (`oauth_token`, `oauth_google`).
+  - Tracked `view_changed` on browser `hashchange` events via `trackViewChange()`.
+- Added consistent `chat_query` tracking (`backend: 'fastapi' | 'convex'`, `surface: 'command_center' | 'floating_widget'`) in `CommandCenterView.tsx` and `FloatingChatWidget.tsx`.
+- Tagged UI conflict events with `source: 'ui'` in `ConflictInboxView.tsx`.
 
-1. Install the newly declared Python dependency in the deployment/runtime environment from `requirements.txt`.
-2. With a configured Gemini key, send a chat message to `POST /api/v1/chat` (or the compatibility route `POST /api/chat`). Send a second message with the returned `session_id`.
-3. In PostHog, open **AI Observability → Traces** and inspect the newest trace.
-4. Confirm that each request produces one Gemini generation, each request has a unique trace ID, and both turns share the same AI session ID. For authenticated requests, confirm the generation is attributed to the application's user ID.
+### 3. Convex (`convex/`)
+- Updated `convex/lib/posthog.ts` to read `POSTHOG_PROJECT_TOKEN ?? POSTHOG_API_KEY`, default `POSTHOG_PRIVACY_MODE` to `true`, and expose `captureAIGeneration(...)`.
+- Instrumented `generateChatCompletionGemini` in `convex/lib/gemini.ts` and wired observability context from `convex/chat.ts`.
+- Tagged server-side `conflict_approved` in `convex/execution.ts` with `source: "convex_server"`.
+- Set `POSTHOG_PROJECT_TOKEN`, `POSTHOG_HOST`, and `POSTHOG_PRIVACY_MODE=true` on the local Convex dev deployment.
 
-## Verification status
+### 4. Templates & Deploy Configs
+- Documented `POSTHOG_PROJECT_TOKEN`, `POSTHOG_HOST`, `POSTHOG_PRIVACY_MODE`, `VITE_POSTHOG_KEY`, and `VITE_POSTHOG_HOST` in `.env.example` and `DEPLOYMENT.md` (Convex backend + Cloudflare Pages frontend).
 
-- Python compilation passed for the changed FastAPI settings, chat endpoint, and Gemini service modules.
-- The local virtual environment does not yet contain the newly declared `posthog` package, so an import/runtime verification could not be run without installing dependencies. No Gemini request was made by the Wizard. The integration is **wired but not runtime-verified**.
+## Privacy Mode
 
-## Privacy mode
+`POSTHOG_PRIVACY_MODE` defaults to `true` across FastAPI and Convex, so only metadata (`$ai_model`, `$ai_provider`, `$ai_trace_id`, `$ai_session_id`, `$ai_span_name`, token counts, latency, HTTP status, stop reason) is sent. To capture full prompts and completions in `$ai_input` and `$ai_output_choices`, explicitly set `POSTHOG_PRIVACY_MODE=false`.
 
-`privacy_mode=False` is set on the PostHog client in `fast_api_server/app/services/layer2_intelligence/nlp_chat_engine.py`. The manual capture payload therefore includes the Gemini system prompt, conversation messages, and completion text in `$ai_input` and `$ai_output_choices`.
+See [AI Observability privacy mode](https://posthog.com/docs/ai-observability/privacy-mode) for SDK privacy behavior.
 
-Before sending prompts or completions that must not be stored in PostHog, change this application path to omit those content properties from the manual `capture_ai()` payload (and review any custom payload fields). Manual capture sends the supplied properties directly; changing the SDK privacy setting alone should not be treated as retroactively removing custom payload data or historical events.
+## Verification Status
 
-See [AI Observability privacy mode](https://posthog.com/docs/ai-observability/privacy-mode) for the behavior of SDK-supported privacy controls.
+- `.venv` import, config loading, lifespan import, `capture_ai_generation()` privacy/non-privacy payload assertions, and real SDK (`disabled=True`) smoke test passed (`posthog==8.20.1`).
+- Convex TypeScript check passed (`npx tsc --noEmit`).
+- Frontend production build (`tsc -b && vite build`) passed (exit code 0, 1971 modules transformed).
+- Live Gemini requests against PostHog Cloud were not sent automatically during setup; trigger a chat message in your running app and inspect **PostHog → AI Observability → Traces** and **Activity → Live Events** to confirm end-to-end delivery.

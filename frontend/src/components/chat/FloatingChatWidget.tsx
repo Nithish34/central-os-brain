@@ -4,6 +4,7 @@ import { apiService } from '../../services/api';
 import { isConvexEnabled } from '../../lib/backendMode';
 import { convexClient } from '../../lib/convexClient';
 import { convexApi as api } from '../../lib/convexApi';
+import { trackEvent } from '../../lib/posthog';
 import { ChatMessage, ChatCitation } from '../../types';
 
 interface FloatingChatWidgetProps {
@@ -85,6 +86,11 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
           }
           return updated;
         });
+        trackEvent('chat_query', {
+          backend: 'convex',
+          surface: 'floating_widget',
+          citations: res.citations?.length || 0,
+        });
         setLoading(false);
         return;
       }
@@ -120,6 +126,13 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
               };
             }
             return updated;
+          });
+
+          trackEvent('chat_query', {
+            backend: 'fastapi',
+            surface: 'floating_widget',
+            engine: data.engine,
+            citations: Array.isArray(data.sources) ? data.sources.length : 0,
           });
 
           if (
