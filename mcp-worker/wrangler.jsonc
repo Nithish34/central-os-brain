@@ -11,7 +11,7 @@
     }
   },
   "vars": {
-    "SUPABASE_URL": "https://<YOUR-PROJECT-REF>.supabase.co",
-    "CONVEX_SITE_URL": "https://<YOUR-DEPLOYMENT>.convex.site"
+    "SUPABASE_URL": "https://udhsysispvqbwuxvjlab.supabase.co",
+    "CONVEX_SITE_URL": "https://fiery-lark-442.convex.site"
   }
 }
