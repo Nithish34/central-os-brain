@@ -8,6 +8,7 @@ const SLACK_SCOPES = [
   "channels:history",
   "channels:read",
   "chat:write",
+  "files:read",
   "groups:history",
   "groups:read",
   "im:history",
@@ -639,15 +640,353 @@ async function runProviderSync(
     }
   }
 
+const TRUSTED_SLACK_HOST_SUFFIXES = [
+  "slack.com",
+  "slack-files.com",
+  "slack-edge.com",
+  "slack-msgs.com",
+];
+
+const MAX_SLACK_FILE_BYTES = 12 * 1024 * 1024;
+const MAX_SLACK_EXTRACTED_CHARS = 40_000;
+
+function isTrustedSlackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return TRUSTED_SLACK_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
+  } catch {
+    return false;
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+function stripHtmlSimple(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<\/?(p|div|br|li|tr|h[1-6])[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+}
+
+function isTextLikeFile(filename: string, mimetype: string): boolean {
+  const mt = mimetype.toLowerCase();
+  if (
+    mt.startsWith("text/") ||
+    mt === "application/json" ||
+    mt === "application/xml" ||
+    mt === "application/javascript" ||
+    mt === "application/x-yaml" ||
+    mt === "application/yaml" ||
+    mt === "image/svg+xml"
+  ) {
+    return true;
+  }
+  return /\.(txt|md|markdown|log|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf|xml|html?|xhtml|svg|css|js|jsx|ts|tsx|py|rb|go|rs|java|kt|c|cc|cpp|h|cs|php|sh|sql|graphql|proto|tf|diff|patch)$/i.test(
+    filename,
+  );
+}
+
+async function downloadSlackFile(
+  url: string,
+  slackToken: string,
+): Promise<{ bytes: Uint8Array | null; error: string | null }> {
+  if (!url) return { bytes: null, error: "missing_url" };
+  if (!isTrustedSlackUrl(url)) return { bytes: null, error: "untrusted_host" };
+
+  let currentUrl = url;
+  for (let hop = 0; hop < 5; hop++) {
+    const headers: Record<string, string> = isTrustedSlackUrl(currentUrl)
+      ? { Authorization: `Bearer ${slackToken}` }
+      : {};
+    const resp = await fetch(currentUrl, { headers, redirect: "manual" });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get("location");
+      if (!loc) return { bytes: null, error: "invalid_redirect" };
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      return { bytes: null, error: "unauthorized_missing_files_read_scope" };
+    }
+    if (!resp.ok) {
+      return { bytes: null, error: `http_${resp.status}` };
+    }
+    const contentLen = Number(resp.headers.get("content-length") ?? "0");
+    if (contentLen > MAX_SLACK_FILE_BYTES) {
+      return { bytes: null, error: "file_too_large" };
+    }
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.byteLength > MAX_SLACK_FILE_BYTES) {
+      return { bytes: null, error: "file_too_large" };
+    }
+    const ctype = (resp.headers.get("content-type") ?? "").toLowerCase();
+    if (ctype.includes("text/html") && !/\.(html?|xhtml)$/i.test(url)) {
+      const head = new TextDecoder("utf-8", { fatal: false }).decode(buf.subarray(0, 512)).toLowerCase();
+      if (head.includes("slack") && (head.includes("sign in") || head.includes("oauth") || head.includes("login"))) {
+        return { bytes: null, error: "slack_login_redirect_missing_files_read_scope" };
+      }
+    }
+    return { bytes: buf, error: null };
+  }
+  return { bytes: null, error: "too_many_redirects" };
+}
+
+async function extractSlackFileWithGemini(
+  bytes: Uint8Array,
+  filename: string,
+  mimetype: string,
+): Promise<string | null> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || bytes.byteLength > MAX_SLACK_FILE_BYTES) return null;
+
+  const mt = mimetype || "application/octet-stream";
+  const prompt = mt.startsWith("image/")
+    ? `Analyze this image shared in Slack ('${filename}'). Transcribe all visible text verbatim (OCR), describe charts/tables/diagrams, and summarize what it shows.`
+    : mt.startsWith("audio/")
+      ? `Transcribe this audio file shared in Slack ('${filename}') and summarize key decisions and action items.`
+      : mt.startsWith("video/")
+        ? `Summarize this video shared in Slack ('${filename}'), transcribing key spoken points and visible text.`
+        : `Extract all readable text, tables, headings, and key facts from this file ('${filename}', mime: ${mt}). Preserve structure faithfully.`;
+
+  const base64Data = bytesToBase64(bytes);
+  for (const model of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.1-flash-lite-preview"]) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mt, data: base64Data } },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },
+          }),
+        },
+      );
+      if (resp.ok) {
+        const body = (await resp.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = (body.candidates?.[0]?.content?.parts ?? [])
+          .map((p) => (typeof p.text === "string" ? p.text : ""))
+          .join("\n")
+          .trim();
+        if (text) return text;
+      }
+    } catch {
+      // try next model
+    }
+  }
+  return null;
+}
+
+async function extractSlackFileContent(
+  bytes: Uint8Array,
+  filename: string,
+  mimetype: string,
+  filetype: string,
+): Promise<{ text: string; method: string }> {
+  const mt = (mimetype || "").toLowerCase();
+  if (isTextLikeFile(filename, mt)) {
+    let raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    if (mt.includes("html") || /\.(html?|xhtml)$/i.test(filename) || filetype === "quip" || filetype === "canvas") {
+      raw = stripHtmlSimple(raw);
+      return { text: raw.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "html-text" };
+    }
+    return { text: raw.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "text" };
+  }
+
+  // Gemini multimodal handles PDF, images, audio, video, and other supported binary formats
+  const geminiMime =
+    mt ||
+    (filetype === "pdf"
+      ? "application/pdf"
+      : "application/octet-stream");
+  if (
+    geminiMime === "application/pdf" ||
+    geminiMime.startsWith("image/") ||
+    geminiMime.startsWith("audio/") ||
+    geminiMime.startsWith("video/")
+  ) {
+    const extracted = await extractSlackFileWithGemini(bytes, filename, geminiMime);
+    if (extracted) {
+      return { text: extracted.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: `gemini-${geminiMime.split("/")[0]}` };
+    }
+  }
+
+  return { text: "", method: "metadata-only" };
+}
+
+async function syncSlackFiles(
+  ctx: ActionCtx,
+  organizationId: string,
+  slackToken: string,
+  teamName: string,
+  channelNames: Map<string, string>,
+): Promise<{ indexed: number; error: string | null; lines: string[] }> {
+  const filesResp = await fetch("https://slack.com/api/files.list?count=50", {
+    headers: { Authorization: `Bearer ${slackToken}` },
+  });
+  const filesData = (await filesResp.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!filesResp.ok || filesData.ok !== true) {
+    return {
+      indexed: 0,
+      error: typeof filesData.error === "string" ? filesData.error : `http_${filesResp.status}`,
+      lines: [],
+    };
+  }
+
+  const rawFiles = Array.isArray(filesData.files)
+    ? filesData.files.filter((f): f is Record<string, unknown> => Boolean(f && typeof f === "object"))
+    : [];
+
+  let indexed = 0;
+  const lines: string[] = [];
+
+  for (const f of rawFiles.slice(0, 20)) {
+    const fileId = typeof f.id === "string" ? f.id : "";
+    const filename = typeof f.name === "string" ? f.name : typeof f.title === "string" ? f.title : "slack-file";
+    const title = typeof f.title === "string" ? f.title : filename;
+    const mimetype = typeof f.mimetype === "string" ? f.mimetype : "";
+    const filetype = typeof f.filetype === "string" ? f.filetype : "";
+    const mode = typeof f.mode === "string" ? f.mode : "";
+    const size = typeof f.size === "number" ? f.size : 0;
+    const permalink = typeof f.permalink === "string" ? f.permalink : "";
+    const downloadUrl =
+      typeof f.url_private_download === "string"
+        ? f.url_private_download
+        : typeof f.url_private === "string"
+          ? f.url_private
+          : "";
+    const preview =
+      typeof f.plain_text === "string"
+        ? f.plain_text
+        : typeof f.preview === "string"
+          ? f.preview
+          : typeof f.preview_plain_text === "string"
+            ? f.preview_plain_text
+            : "";
+
+    const chList = Array.isArray(f.channels)
+      ? f.channels
+      : Array.isArray(f.groups)
+        ? f.groups
+        : Array.isArray(f.ims)
+          ? f.ims
+          : [];
+    const chId = typeof chList[0] === "string" ? chList[0] : "shared";
+    const chName = channelNames.get(chId) ?? chId;
+
+    let extractedText = "";
+    let method = "metadata-only";
+    let dlError: string | null = null;
+
+    if (mode === "external") {
+      method = "external-link";
+      extractedText = preview.trim();
+    } else if (downloadUrl) {
+      const dl = await downloadSlackFile(downloadUrl, slackToken);
+      dlError = dl.error;
+      if (dl.bytes) {
+        const res = await extractSlackFileContent(dl.bytes, filename, mimetype, filetype);
+        extractedText = res.text;
+        method = res.method;
+      }
+    } else if (preview) {
+      extractedText = preview.trim();
+      method = "slack-preview";
+    }
+
+    if (!extractedText && preview) {
+      extractedText = preview.trim();
+      method = `${method}+preview`;
+    }
+
+    const header = [
+      `Slack File Shared in #${chName}`,
+      `Filename: ${filename}`,
+      `Title: ${title}`,
+      `Type: ${mimetype || filetype || "unknown"} (${size} bytes)`,
+      `Extraction Method: ${method}`,
+      permalink ? `Slack Link: ${permalink}` : "",
+      dlError ? `Download Note: ${dlError}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const body =
+      extractedText.trim() ||
+      "Binary or non-text file shared in Slack. File metadata is indexed above; no extractable text content was produced.";
+
+    const tags = ["slack", "slack-file", chName];
+    if (filetype) tags.push(filetype.toLowerCase());
+
+    await indexDocument(ctx, {
+      organizationId,
+      externalId: `slack:file:${fileId || filename}`,
+      source: "Slack",
+      type: "slack_file",
+      title: `Slack #${chName}: ${title}`.slice(0, 200),
+      content: `${header}\n\n---\n\n${body}`.slice(0, MAX_SLACK_EXTRACTED_CHARS),
+      author: typeof f.user === "string" ? f.user : teamName,
+      owner: teamName,
+      tags: Array.from(new Set(tags)),
+    });
+
+    indexed += 1;
+    lines.push(`- ${filename} (${method}, #${chName})`);
+  }
+
+  return { indexed, error: null, lines };
+}
+
+  const channelNamesMap = new Map<string, string>();
+  for (const ch of channels) {
+    const id = typeof ch.id === "string" ? ch.id : "";
+    const name = typeof ch.name === "string" ? ch.name : id;
+    if (id) channelNamesMap.set(id, name);
+  }
+  const fileSync = await syncSlackFiles(ctx, organizationId, conn.accessToken, teamName, channelNamesMap);
+
   const slackSummary = [
     `Connected Slack Workspace: ${teamName}`,
     `Channels Found: ${channels.length}`,
     `Recent Messages Indexed: ${totalMessages}`,
+    `Files Indexed: ${fileSync.indexed}`,
+    fileSync.error ? `Files Sync Note: ${fileSync.error}` : "",
     `Last Synced At: ${new Date().toISOString()}`,
     "",
     "Channels:",
     channelSummaryLines.length > 0 ? channelSummaryLines.join("\n") : "(No accessible channels found — invite the Slack app to channels.)",
-  ].join("\n");
+    "",
+    "Shared Files:",
+    fileSync.lines.length > 0 ? fileSync.lines.join("\n") : "(No accessible files found.)",
+  ]
+    .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
+    .join("\n");
 
   await indexDocument(ctx, {
     organizationId,
@@ -671,7 +1010,7 @@ async function runProviderSync(
   return {
     ok: true,
     accountName: teamName,
-    message: `Synced ${channels.length} Slack channel${channels.length === 1 ? "" : "s"} (${totalMessages} messages) from ${teamName}.`,
+    message: `Synced ${channels.length} Slack channel${channels.length === 1 ? "" : "s"} (${totalMessages} messages, ${fileSync.indexed} file${fileSync.indexed === 1 ? "" : "s"}) from ${teamName}.${fileSync.error ? ` (files note: ${fileSync.error})` : ""}`,
   };
 }
 
