@@ -803,6 +803,313 @@ async function extractSlackFileWithGemini(
   return null;
 }
 
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function readU16LE(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8);
+}
+
+function readU32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset]) |
+    (bytes[offset + 1] << 8) |
+    (bytes[offset + 2] << 16) |
+    (bytes[offset + 3] << 24)
+  ) >>> 0;
+}
+
+async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+  const ds = new DecompressionStream("deflate-raw");
+  const writer = ds.writable.getWriter();
+  const copy = new Uint8Array(compressed.byteLength);
+  copy.set(compressed);
+  void writer.write(copy).then(() => writer.close());
+  const reader = ds.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      total += value.byteLength;
+      if (total > 16 * 1024 * 1024) {
+        await reader.cancel();
+        break;
+      }
+    }
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.byteLength;
+  }
+  return out;
+}
+
+interface ZipEntry {
+  name: string;
+  data: Uint8Array;
+}
+
+async function readZipEntries(
+  bytes: Uint8Array,
+  filter?: (name: string) => boolean,
+  maxEntries = 50,
+): Promise<ZipEntry[]> {
+  // Locate End of Central Directory (signature 0x06054b50) scanning from end
+  const minPos = Math.max(0, bytes.byteLength - 65558);
+  let eocd = -1;
+  for (let i = bytes.byteLength - 22; i >= minPos; i--) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4b &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd === -1) return [];
+
+  const totalEntries = readU16LE(bytes, eocd + 10);
+  const cdOffset = readU32LE(bytes, eocd + 16);
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const results: ZipEntry[] = [];
+  let pos = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let idx = 0; idx < totalEntries && results.length < maxEntries; idx++) {
+    if (pos + 46 > bytes.byteLength || readU32LE(bytes, pos) !== 0x02014b50) break;
+    const method = readU16LE(bytes, pos + 10);
+    const compSize = readU32LE(bytes, pos + 20);
+    const uncompSize = readU32LE(bytes, pos + 24);
+    const nameLen = readU16LE(bytes, pos + 28);
+    const extraLen = readU16LE(bytes, pos + 30);
+    const commentLen = readU16LE(bytes, pos + 32);
+    const localHeaderOffset = readU32LE(bytes, pos + 42);
+    const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (name.endsWith("/") || name.includes("..") || name.startsWith("/")) continue;
+    if (filter && !filter(name)) continue;
+    if (uncompSize > 8 * 1024 * 1024) continue;
+    if (totalUncompressed + uncompSize > 16 * 1024 * 1024) break;
+    if (localHeaderOffset + 30 > bytes.byteLength || readU32LE(bytes, localHeaderOffset) !== 0x04034b50) continue;
+
+    const lNameLen = readU16LE(bytes, localHeaderOffset + 26);
+    const lExtraLen = readU16LE(bytes, localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > bytes.byteLength) continue;
+    const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
+
+    try {
+      let data: Uint8Array;
+      if (method === 0) {
+        data = rawSlice;
+      } else if (method === 8) {
+        data = await inflateRaw(rawSlice);
+      } else {
+        continue;
+      }
+      totalUncompressed += data.byteLength;
+      results.push({ name, data });
+    } catch {
+      // skip corrupt entry
+    }
+  }
+  return results;
+}
+
+function extractXmlTextRuns(xml: string, tagRegex: RegExp): string[] {
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  tagRegex.lastIndex = 0;
+  while ((m = tagRegex.exec(xml)) !== null) {
+    out.push(decodeXmlEntities(m[1]));
+  }
+  return out;
+}
+
+async function extractDocxText(bytes: Uint8Array): Promise<string> {
+  const entries = await readZipEntries(
+    bytes,
+    (n) => n === "word/document.xml" || /^word\/(header|footer)\d*\.xml$/.test(n),
+  );
+  entries.sort((a, b) => (a.name === "word/document.xml" ? -1 : b.name === "word/document.xml" ? 1 : a.name.localeCompare(b.name)));
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const lines: string[] = [];
+
+  for (const entry of entries) {
+    const xml = decoder.decode(entry.data);
+    // Split on table rows and paragraphs to preserve readable structure
+    const blocks = xml.split(/<\/w:p>|<\/w:tr>/);
+    for (const block of blocks) {
+      const texts = extractXmlTextRuns(block.replace(/<w:tab\/>/g, "\t").replace(/<w:br[^>]*\/>/g, "\n"), /<w:t[^>]*>([\s\S]*?)<\/w:t>/g);
+      const joined = texts.join("").trim();
+      if (joined) lines.push(joined);
+    }
+  }
+  return lines.join("\n");
+}
+
+async function extractPptxText(bytes: Uint8Array): Promise<string> {
+  const entries = await readZipEntries(
+    bytes,
+    (n) => /^ppt\/slides\/slide\d+\.xml$/.test(n) || /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(n),
+    60,
+  );
+  const slideNum = (n: string) => Number((n.match(/(\d+)\.xml$/) ?? ["0", "0"])[1]);
+  entries.sort((a, b) => {
+    const aNote = a.name.includes("notesSlide") ? 1 : 0;
+    const bNote = b.name.includes("notesSlide") ? 1 : 0;
+    if (aNote !== bNote) return aNote - bNote;
+    return slideNum(a.name) - slideNum(b.name);
+  });
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const sections: string[] = [];
+
+  for (const entry of entries) {
+    const xml = decoder.decode(entry.data);
+    const texts = extractXmlTextRuns(xml, /<a:t>([\s\S]*?)<\/a:t>/g)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (texts.length > 0) {
+      const label = entry.name.includes("notesSlide")
+        ? `[Slide ${slideNum(entry.name)} Notes]`
+        : `[Slide ${slideNum(entry.name)}]`;
+      sections.push(`${label}\n${texts.join("\n")}`);
+    }
+  }
+  return sections.join("\n\n");
+}
+
+async function extractXlsxText(bytes: Uint8Array): Promise<string> {
+  const entries = await readZipEntries(
+    bytes,
+    (n) => n === "xl/workbook.xml" || n === "xl/sharedStrings.xml" || /^xl\/worksheets\/sheet\d+\.xml$/.test(n),
+    30,
+  );
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const byName = new Map(entries.map((e) => [e.name, decoder.decode(e.data)]));
+
+  const sharedStrings: string[] = [];
+  const ssXml = byName.get("xl/sharedStrings.xml") ?? "";
+  if (ssXml) {
+    const siMatches = ssXml.split(/<\/si>/);
+    for (const si of siMatches) {
+      const runs = extractXmlTextRuns(si, /<t[^>]*>([\s\S]*?)<\/t>/g);
+      if (runs.length > 0) sharedStrings.push(runs.join(""));
+    }
+  }
+
+  const sheetTitles: string[] = [];
+  const wbXml = byName.get("xl/workbook.xml") ?? "";
+  if (wbXml) {
+    const re = /<sheet[^>]*name="([^"]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(wbXml)) !== null) {
+      sheetTitles.push(decodeXmlEntities(m[1]));
+    }
+  }
+
+  const sheetNames = Array.from(byName.keys())
+    .filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
+    .sort((a, b) => Number((a.match(/(\d+)\.xml$/) ?? ["0", "0"])[1]) - Number((b.match(/(\d+)\.xml$/) ?? ["0", "0"])[1]));
+
+  const sections: string[] = [];
+  for (let i = 0; i < sheetNames.length; i++) {
+    const xml = byName.get(sheetNames[i]) ?? "";
+    const title = sheetTitles[i] ?? `Sheet ${i + 1}`;
+    const rows: string[] = [];
+    const rowRe = /<row[^>]*>([\s\S]*?)<\/row>/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = rowRe.exec(xml)) !== null && rows.length < 400) {
+      const vals: string[] = [];
+      const cellRe = /<c([^>]*)>([\s\S]*?)<\/c>/g;
+      let cm: RegExpExecArray | null;
+      while ((cm = cellRe.exec(rm[1])) !== null) {
+        const attrs = cm[1];
+        const body = cm[2];
+        const isShared = /t="s"/.test(attrs);
+        const vMatch = body.match(/<v>([\s\S]*?)<\/v>/);
+        const tMatch = body.match(/<t[^>]*>([\s\S]*?)<\/t>/);
+        if (vMatch) {
+          if (isShared) {
+            const idx = Number(vMatch[1]);
+            vals.push((sharedStrings[idx] ?? vMatch[1]).trim());
+          } else {
+            vals.push(decodeXmlEntities(vMatch[1]).trim());
+          }
+        } else if (tMatch) {
+          vals.push(decodeXmlEntities(tMatch[1]).trim());
+        }
+      }
+      if (vals.some(Boolean)) rows.push(vals.join(" | "));
+    }
+    if (rows.length > 0) sections.push(`[Sheet: ${title}]\n${rows.join("\n")}`);
+  }
+  return sections.join("\n\n");
+}
+
+async function extractOdfText(bytes: Uint8Array): Promise<string> {
+  const entries = await readZipEntries(bytes, (n) => n === "content.xml", 1);
+  if (entries.length === 0) return "";
+  const xml = new TextDecoder("utf-8", { fatal: false }).decode(entries[0].data);
+  return stripHtmlSimple(xml);
+}
+
+async function extractEpubText(bytes: Uint8Array): Promise<string> {
+  const entries = await readZipEntries(bytes, (n) => /\.(xhtml|html?)$/i.test(n), 25);
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const chapters: string[] = [];
+  for (const e of entries) {
+    const text = stripHtmlSimple(decoder.decode(e.data));
+    if (text) chapters.push(text);
+  }
+  return chapters.join("\n\n");
+}
+
+function extractRtfText(bytes: Uint8Array): string {
+  const raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  return raw
+    .replace(/\\par[d]?\b/g, "\n")
+    .replace(/\\tab\b/g, "\t")
+    .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\[a-zA-Z]+-?\d* ?/g, "")
+    .replace(/[{}]/g, "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function extractZipArchiveText(bytes: Uint8Array): Promise<string> {
+  const entries = await readZipEntries(bytes, undefined, 25);
+  if (entries.length === 0) return "";
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const sections: string[] = [`[ZIP Archive Contents (${entries.length} files): ${entries.map((e) => e.name).join(", ")}]`];
+  for (const e of entries) {
+    if (isTextLikeFile(e.name, "")) {
+      const text = decoder.decode(e.data).slice(0, 4000).trim();
+      if (text) sections.push(`--- ${e.name} ---\n${text}`);
+    }
+  }
+  return sections.join("\n\n");
+}
+
 async function extractSlackFileContent(
   bytes: Uint8Array,
   filename: string,
@@ -810,19 +1117,60 @@ async function extractSlackFileContent(
   filetype: string,
 ): Promise<{ text: string; method: string }> {
   const mt = (mimetype || "").toLowerCase();
+  const ft = (filetype || "").toLowerCase();
+  const lower = filename.toLowerCase();
+
   if (isTextLikeFile(filename, mt)) {
     let raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    if (mt.includes("html") || /\.(html?|xhtml)$/i.test(filename) || filetype === "quip" || filetype === "canvas") {
+    if (mt.includes("html") || /\.(html?|xhtml)$/i.test(filename) || ft === "quip" || ft === "canvas") {
       raw = stripHtmlSimple(raw);
       return { text: raw.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "html-text" };
     }
     return { text: raw.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "text" };
   }
 
-  // Gemini multimodal handles PDF, images, audio, video, and other supported binary formats
+  // Office Open XML (.docx, .xlsx, .pptx)
+  if (lower.endsWith(".docx") || ft === "docx" || mt.includes("wordprocessingml.document")) {
+    const text = await extractDocxText(bytes);
+    if (text.trim()) return { text: text.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "docx-ooxml" };
+  }
+  if (lower.endsWith(".xlsx") || ft === "xlsx" || mt.includes("spreadsheetml.sheet")) {
+    const text = await extractXlsxText(bytes);
+    if (text.trim()) return { text: text.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "xlsx-ooxml" };
+  }
+  if (lower.endsWith(".pptx") || ft === "pptx" || mt.includes("presentationml.presentation")) {
+    const text = await extractPptxText(bytes);
+    if (text.trim()) return { text: text.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "pptx-ooxml" };
+  }
+
+  // OpenDocument (.odt, .ods, .odp)
+  if (/\.(odt|ods|odp)$/i.test(lower) || mt.startsWith("application/vnd.oasis.opendocument.")) {
+    const text = await extractOdfText(bytes);
+    if (text.trim()) return { text: text.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "odf-xml" };
+  }
+
+  // EPUB
+  if (lower.endsWith(".epub") || mt === "application/epub+zip") {
+    const text = await extractEpubText(bytes);
+    if (text.trim()) return { text: text.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "epub" };
+  }
+
+  // RTF
+  if (lower.endsWith(".rtf") || ft === "rtf" || mt === "application/rtf" || mt === "text/rtf") {
+    const text = extractRtfText(bytes);
+    if (text.trim()) return { text: text.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "rtf" };
+  }
+
+  // ZIP archives
+  if (lower.endsWith(".zip") || ft === "zip" || mt === "application/zip" || mt === "application/x-zip-compressed") {
+    const text = await extractZipArchiveText(bytes);
+    if (text.trim()) return { text: text.slice(0, MAX_SLACK_EXTRACTED_CHARS), method: "zip-archive" };
+  }
+
+  // Gemini multimodal handles PDF, images, audio, video
   const geminiMime =
     mt ||
-    (filetype === "pdf"
+    (ft === "pdf"
       ? "application/pdf"
       : "application/octet-stream");
   if (
