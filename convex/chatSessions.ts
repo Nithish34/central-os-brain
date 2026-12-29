@@ -1,35 +1,43 @@
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./_generated/server";
+import { requireIdentity } from "./lib/identity";
 
 export const listSessions = query({
-  args: { organizationId: v.string(), userId: v.string() },
+  args: { organizationId: v.string() },
   handler: async (ctx, args) => {
+    const user = await requireIdentity(ctx);
     return await ctx.db
       .query("chatSessions")
       .withIndex("by_org_user", (q) =>
-        q.eq("organizationId", args.organizationId).eq("userId", args.userId),
+        q.eq("organizationId", args.organizationId).eq("userId", user.userId),
       )
       .order("desc")
-      .collect();
+      .take(50);
   },
 });
 
 export const getSessionMessages = query({
   args: { sessionId: v.id("chatSessions") },
   handler: async (ctx, args) => {
+    const user = await requireIdentity(ctx);
+    const session = await ctx.db.get(args.sessionId);
+    if (!session || session.userId !== user.userId) {
+      return [];
+    }
     return await ctx.db
       .query("chatMessages")
       .withIndex("by_session", (q) => q.eq("sessionId", args.sessionId))
-      .collect();
+      .take(200);
   },
 });
 
 export const createSession = mutation({
-  args: { organizationId: v.string(), userId: v.string(), title: v.optional(v.string()) },
+  args: { organizationId: v.string(), title: v.optional(v.string()) },
   handler: async (ctx, args) => {
+    const user = await requireIdentity(ctx);
     return await ctx.db.insert("chatSessions", {
       organizationId: args.organizationId,
-      userId: args.userId,
+      userId: user.userId,
       title: args.title ?? "New Conversation",
       updatedAt: Date.now(),
     });
@@ -39,14 +47,29 @@ export const createSession = mutation({
 export const deleteSession = mutation({
   args: { sessionId: v.id("chatSessions") },
   handler: async (ctx, args) => {
+    const user = await requireIdentity(ctx);
+    const session = await ctx.db.get(args.sessionId);
+    if (!session || session.userId !== user.userId) {
+      throw new Error("Session not found or access denied.");
+    }
     const msgs = await ctx.db
       .query("chatMessages")
       .withIndex("by_session", (q) => q.eq("sessionId", args.sessionId))
-      .collect();
+      .take(500);
     for (const m of msgs) {
       await ctx.db.delete(m._id);
     }
     await ctx.db.delete(args.sessionId);
+  },
+});
+
+export const verifySessionOwner = query({
+  args: { sessionId: v.id("chatSessions") },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const user = await requireIdentity(ctx);
+    const session = await ctx.db.get(args.sessionId);
+    return Boolean(session && session.userId === user.userId);
   },
 });
 

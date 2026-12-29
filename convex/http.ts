@@ -2,6 +2,8 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { authComponent, createAuth } from "./auth";
+import { encryptSecret } from "./lib/crypto";
+import { getOptionalIdentity } from "./lib/identity";
 
 const http = httpRouter();
 
@@ -40,7 +42,7 @@ http.route({
       return redirectToIntegrations({ oauth_error: "slack:missing_code_or_state" });
     }
 
-    const stateRecord: { organizationId: string } | null = await ctx.runMutation(
+    const stateRecord: { organizationId: string; userId: string } | null = await ctx.runMutation(
       internal.integrations.consumeOAuthState,
       { state, provider: "slack" },
     );
@@ -70,21 +72,61 @@ http.route({
     const raw = (await tokenResp.json().catch(() => ({}))) as unknown;
     const data = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 
-    if (!tokenResp.ok || data.ok !== true || typeof data.access_token !== "string") {
+    if (!tokenResp.ok || data.ok !== true) {
       const errCode = typeof data.error === "string" ? data.error : `http_${tokenResp.status}`;
       return redirectToIntegrations({ oauth_error: `slack:${errCode}` });
     }
 
-    const team = data.team && typeof data.team === "object" ? (data.team as Record<string, unknown>) : {};
-    await ctx.runMutation(internal.integrations.upsertConnection, {
+    // Require the individual user's OAuth token (`authed_user.access_token`) so Slack queries
+    // respect THIS user's channel/DM/file permissions instead of a shared bot token.
+    const authedUser =
+      data.authed_user && typeof data.authed_user === "object"
+        ? (data.authed_user as Record<string, unknown>)
+        : {};
+    const userAccessToken =
+      typeof authedUser.access_token === "string" ? authedUser.access_token : "";
+    if (!userAccessToken) {
+      return redirectToIntegrations({ oauth_error: "slack:missing_user_token" });
+    }
+
+    let encryptedAccessToken: string;
+    let encryptedRefreshToken: string | undefined;
+    try {
+      encryptedAccessToken = await encryptSecret(userAccessToken);
+      if (typeof authedUser.refresh_token === "string" && authedUser.refresh_token.length > 0) {
+        encryptedRefreshToken = await encryptSecret(authedUser.refresh_token);
+      }
+    } catch {
+      return redirectToIntegrations({ oauth_error: "slack:missing_encryption_key" });
+    }
+
+    const team =
+      data.team && typeof data.team === "object" ? (data.team as Record<string, unknown>) : {};
+    const teamId = typeof team.id === "string" ? team.id : undefined;
+    const teamName = typeof team.name === "string" ? team.name : "Slack Workspace";
+    const slackUserId = typeof authedUser.id === "string" ? authedUser.id : undefined;
+    const scopes =
+      typeof authedUser.scope === "string"
+        ? authedUser.scope
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+
+    await ctx.runMutation(internal.integrations.upsertUserConnection, {
+      userId: stateRecord.userId,
       organizationId: stateRecord.organizationId,
       provider: "slack",
-      accountId: typeof team.id === "string" ? team.id : undefined,
-      accountName: typeof team.name === "string" ? team.name : undefined,
-      accessToken: data.access_token,
+      accountId: slackUserId,
+      accountName: slackUserId ? `${slackUserId} (${teamName})` : teamName,
+      workspaceId: teamId,
+      encryptedAccessToken,
+      encryptedRefreshToken,
+      scopes,
     });
     await ctx.scheduler.runAfter(0, internal.integrations.syncProviderInternal, {
       organizationId: stateRecord.organizationId,
+      userId: stateRecord.userId,
       provider: "slack",
     });
 
@@ -108,7 +150,7 @@ http.route({
       return redirectToIntegrations({ oauth_error: "github:missing_code_or_state" });
     }
 
-    const stateRecord: { organizationId: string } | null = await ctx.runMutation(
+    const stateRecord: { organizationId: string; userId: string } | null = await ctx.runMutation(
       internal.integrations.consumeOAuthState,
       { state, provider: "github" },
     );
@@ -144,6 +186,17 @@ http.route({
       return redirectToIntegrations({ oauth_error: `github:${errCode}` });
     }
 
+    let encryptedAccessToken: string;
+    let encryptedRefreshToken: string | undefined;
+    try {
+      encryptedAccessToken = await encryptSecret(data.access_token);
+      if (typeof data.refresh_token === "string" && data.refresh_token.length > 0) {
+        encryptedRefreshToken = await encryptSecret(data.refresh_token);
+      }
+    } catch {
+      return redirectToIntegrations({ oauth_error: "github:missing_encryption_key" });
+    }
+
     const userResp = await fetch("https://api.github.com/user", {
       headers: {
         Authorization: `Bearer ${data.access_token}`,
@@ -152,7 +205,8 @@ http.route({
       },
     });
     const userRaw = (await userResp.json().catch(() => ({}))) as unknown;
-    const userData = userRaw && typeof userRaw === "object" ? (userRaw as Record<string, unknown>) : {};
+    const userData =
+      userRaw && typeof userRaw === "object" ? (userRaw as Record<string, unknown>) : {};
 
     const accountId =
       typeof userData.id === "number" || typeof userData.id === "string"
@@ -160,20 +214,134 @@ http.route({
         : undefined;
     const accountName =
       typeof userData.login === "string" ? `github.com/${userData.login}` : undefined;
+    const scopes =
+      typeof data.scope === "string"
+        ? data.scope
+            .split(/[,\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
 
-    await ctx.runMutation(internal.integrations.upsertConnection, {
+    await ctx.runMutation(internal.integrations.upsertUserConnection, {
+      userId: stateRecord.userId,
       organizationId: stateRecord.organizationId,
       provider: "github",
       accountId,
       accountName,
-      accessToken: data.access_token,
+      encryptedAccessToken,
+      encryptedRefreshToken,
+      scopes,
     });
     await ctx.scheduler.runAfter(0, internal.integrations.syncProviderInternal, {
       organizationId: stateRecord.organizationId,
+      userId: stateRecord.userId,
       provider: "github",
     });
 
     return redirectToIntegrations({ connected: "github" });
+  }),
+});
+
+/**
+ * Authenticated MCP retrieval bridge called by the Cloudflare Worker.
+ * The Worker forwards the verified OAuth 2.1 Bearer JWT so Convex enforces
+ * `ctx.auth.getUserIdentity()` directly without shared secrets.
+ */
+http.route({
+  path: "/mcp/find-decision",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const user = await getOptionalIdentity(ctx);
+    if (!user) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const raw = (await request.json().catch(() => null)) as unknown;
+    if (!raw || typeof raw !== "object") {
+      return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
+    const body = raw as Record<string, unknown>;
+    const topic = typeof body.topic === "string" ? body.topic.trim() : "";
+    if (!topic || topic.length > 300) {
+      return Response.json(
+        { error: "Field 'topic' must be a non-empty string (<= 300 chars)." },
+        { status: 400 },
+      );
+    }
+    const topK =
+      typeof body.topK === "number" && Number.isInteger(body.topK)
+        ? Math.max(1, Math.min(body.topK, 12))
+        : undefined;
+    const organizationId =
+      typeof body.organizationId === "string" && body.organizationId.trim()
+        ? body.organizationId.trim()
+        : undefined;
+
+    const result = await ctx.runAction(internal.retrieval.findDecision, {
+      userId: user.userId,
+      organizationId,
+      topic,
+      topK,
+    });
+
+    return Response.json(
+      {
+        topic: result.topic,
+        summary: result.summary,
+        confidence: result.confidence,
+        decisions: result.decisions,
+        connectedSources: result.connectedSources,
+        warnings: result.warnings,
+      },
+      { status: 200 },
+    );
+  }),
+});
+
+http.route({
+  path: "/mcp/explain-why",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const user = await getOptionalIdentity(ctx);
+    if (!user) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const raw = (await request.json().catch(() => null)) as unknown;
+    if (!raw || typeof raw !== "object") {
+      return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
+    const body = raw as Record<string, unknown>;
+    const repo = typeof body.repo === "string" ? body.repo.trim() : "";
+    const file = typeof body.file === "string" ? body.file.trim() : "";
+    const line = typeof body.line === "number" ? body.line : NaN;
+
+    if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
+      return Response.json({ error: "Field 'repo' must match 'owner/repo'." }, { status: 400 });
+    }
+    if (!file || file.length > 500) {
+      return Response.json(
+        { error: "Field 'file' must be a non-empty string (<= 500 chars)." },
+        { status: 400 },
+      );
+    }
+    if (!Number.isInteger(line) || line < 1) {
+      return Response.json({ error: "Field 'line' must be a positive integer." }, { status: 400 });
+    }
+    const organizationId =
+      typeof body.organizationId === "string" && body.organizationId.trim()
+        ? body.organizationId.trim()
+        : undefined;
+
+    const result = await ctx.runAction(internal.retrieval.explainWhy, {
+      userId: user.userId,
+      organizationId,
+      repo,
+      file,
+      line,
+    });
+
+    return Response.json(result, { status: 200 });
   }),
 });
 

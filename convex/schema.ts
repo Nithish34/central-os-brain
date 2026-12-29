@@ -5,6 +5,8 @@ export default defineSchema({
   documents: defineTable({
     organizationId: v.string(),
     externalId: v.optional(v.string()),
+    ownerUserId: v.optional(v.string()),
+    visibilityScope: v.optional(v.string()), // private_user | org_shared
     source: v.string(),
     type: v.string(),
     title: v.string(),
@@ -21,10 +23,14 @@ export default defineSchema({
   })
     .index("by_org", ["organizationId"])
     .index("by_org_status", ["organizationId", "status"])
-    .index("by_org_external", ["organizationId", "externalId"]),
+    .index("by_org_external", ["organizationId", "externalId"])
+    .index("by_owner", ["ownerUserId"])
+    .index("by_owner_external", ["ownerUserId", "externalId"]),
 
   documentChunks: defineTable({
     organizationId: v.string(),
+    ownerUserId: v.optional(v.string()),
+    visibilityScope: v.optional(v.string()), // private_user | org_shared
     documentId: v.id("documents"),
     chunkIndex: v.number(),
     content: v.string(),
@@ -35,7 +41,7 @@ export default defineSchema({
     .vectorIndex("by_embedding", {
       vectorField: "embedding",
       dimensions: 768,
-      filterFields: ["organizationId"],
+      filterFields: ["organizationId", "ownerUserId"],
     }),
 
   canonicalEvents: defineTable({
@@ -115,6 +121,8 @@ export default defineSchema({
     createdAt: v.number(),
   }).index("by_org", ["organizationId"]),
 
+  // Deprecated org-scoped integrations table (kept temporarily for migration safety;
+  // new OAuth connections write encrypted per-user tokens to `userIntegrations`).
   integrations: defineTable({
     organizationId: v.string(),
     provider: v.string(), // slack | github | jira | notion | teams | gmail
@@ -126,6 +134,23 @@ export default defineSchema({
     eventsIngested: v.optional(v.number()),
     lastSyncAt: v.optional(v.number()),
   }).index("by_org_provider", ["organizationId", "provider"]),
+
+  userIntegrations: defineTable({
+    userId: v.string(), // canonical identity.tokenIdentifier
+    organizationId: v.string(),
+    provider: v.union(v.literal("slack"), v.literal("github")),
+    status: v.string(), // connected | disconnected
+    accountId: v.optional(v.string()),
+    accountName: v.optional(v.string()),
+    workspaceId: v.optional(v.string()),
+    encryptedAccessToken: v.optional(v.string()),
+    encryptedRefreshToken: v.optional(v.string()),
+    scopes: v.optional(v.array(v.string())),
+    eventsIngested: v.optional(v.number()),
+    lastSyncAt: v.optional(v.number()),
+  })
+    .index("by_user_provider", ["userId", "provider"])
+    .index("by_org_user", ["organizationId", "userId"]),
 
   oauthStates: defineTable({
     state: v.string(),

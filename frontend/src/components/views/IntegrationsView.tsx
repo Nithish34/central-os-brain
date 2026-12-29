@@ -237,8 +237,11 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const handleDisconnect = async (provider: string, name: string) => {
     try {
       if (isConvexEnabled() && convexClient) {
+        if (provider !== 'slack' && provider !== 'github') {
+          showToast(`${provider.toUpperCase()} disconnect is only available for Slack and GitHub.`, 'info');
+          return;
+        }
         await convexClient.mutation(api.integrations.disconnectIntegration, {
-          organizationId,
           provider,
         });
         showToast(`Disconnected ${name}`, 'info');
@@ -376,7 +379,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
             </span>
           </div>
           <h1 className="intg-title">Connected Apps</h1>
-          <p className="intg-sub">All your enterprise tools unified, synced, and streaming data into Company Brain in real time.</p>
+          <p className="intg-sub">Link your own Slack and GitHub accounts. Tokens are encrypted server-side and only used for queries matching your permissions.</p>
         </div>
         <div className="intg-head-actions">
           <button className="btn btn-ghost" onClick={() => setShowWebhookGuide(true)}><Shield size={14} /><span>Security</span></button>
@@ -519,7 +522,13 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                     ) : (
                       <>
                         <Lock size={13} />
-                        <span>Connect</span>
+                        <span>
+                          {conn.provider === 'slack'
+                            ? 'Connect Slack'
+                            : conn.provider === 'github'
+                              ? 'Connect GitHub'
+                              : 'Connect'}
+                        </span>
                       </>
                     )}
                   </button>

@@ -13,6 +13,7 @@ import {
 import { apiService } from '../../services/api';
 import { isConvexEnabled } from '../../lib/backendMode';
 import { authClient } from '../../lib/authClient';
+import { isSupabaseAuthEnabled, supabase } from '../../lib/supabaseClient';
 import { useToast } from '../ui/ToastContainer';
 import { UserProfile } from '../../types';
 
@@ -48,7 +49,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     setIsLoading(true);
     try {
-      if (isConvexEnabled()) {
+      if (isSupabaseAuthEnabled() && supabase) {
+        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw new Error(error.message || 'Sign in failed');
+        const u = data.user;
+        const meta = (u?.user_metadata ?? {}) as Record<string, unknown>;
+        const name =
+          (typeof meta.full_name === 'string' && meta.full_name) ||
+          (typeof meta.name === 'string' && meta.name) ||
+          u?.email ||
+          email;
+        const profile = { id: u?.id || 'user', email: u?.email || email, display_name: name, full_name: name, role: 'owner' };
+        showToast(`Welcome back, ${profile.display_name}!`, 'success');
+        onAuthSuccess(profile as any);
+      } else if (isConvexEnabled()) {
         const res = await authClient.signIn.email({ email, password });
         if (res.error) throw new Error(res.error.message || 'Sign in failed');
         const u = res.data?.user;
@@ -77,7 +91,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
     setIsLoading(true);
     try {
-      if (isConvexEnabled()) {
+      if (isSupabaseAuthEnabled() && supabase) {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            data: { full_name: displayName, organization_id: 'org-default' },
+          },
+        });
+        if (error) throw new Error(error.message || 'Registration failed');
+        if (!data.session) {
+          showToast('Account created! Please check your email to confirm before signing in.', 'success');
+          setTab('login');
+          return;
+        }
+        const u = data.user;
+        const profile = { id: u?.id || 'user', email: u?.email || email, display_name: displayName, full_name: displayName, role: 'owner' };
+        showToast(`Account created! Welcome, ${profile.display_name}.`, 'success');
+        onAuthSuccess(profile as any);
+      } else if (isConvexEnabled()) {
         const res = await authClient.signUp.email({ email, password, name: displayName });
         if (res.error) throw new Error(res.error.message || 'Registration failed');
         const wsName = orgName || `${displayName}'s Workspace`;
@@ -107,7 +139,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleLogout = async () => {
     try {
-      if (isConvexEnabled()) {
+      if (isSupabaseAuthEnabled() && supabase) {
+        await supabase.auth.signOut();
+      } else if (isConvexEnabled()) {
         await authClient.signOut();
       } else {
         await apiService.logout();

@@ -8,6 +8,12 @@ import {
 import { apiService } from '../../services/api';
 import { isConvexEnabled } from '../../lib/backendMode';
 import { authClient } from '../../lib/authClient';
+import {
+  isSupabaseAuthEnabled,
+  OAUTH_RETURN_KEY,
+  sanitizeConsentReturnPath,
+  supabase,
+} from '../../lib/supabaseClient';
 import { useToast } from '../ui/ToastContainer';
 import { UserProfile } from '../../types';
 import './AuthPage.css';
@@ -59,7 +65,29 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     setIsLoading(true);
     try {
-      if (isConvexEnabled()) {
+      if (isSupabaseAuthEnabled() && supabase) {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: loginEmail,
+          password: loginPassword,
+        });
+        if (error) throw new Error(error.message || 'Sign in failed');
+        const u = data.user;
+        const meta = (u?.user_metadata ?? {}) as Record<string, unknown>;
+        const displayName =
+          (typeof meta.full_name === 'string' && meta.full_name) ||
+          (typeof meta.name === 'string' && meta.name) ||
+          u?.email ||
+          loginEmail;
+        const profile = {
+          id: u?.id || 'user',
+          email: u?.email || loginEmail,
+          display_name: displayName,
+          full_name: displayName,
+          role: 'owner',
+        };
+        showToast(`Welcome back, ${profile.display_name}!`, 'success');
+        onAuthSuccess(profile as any);
+      } else if (isConvexEnabled()) {
         const res = await authClient.signIn.email({ email: loginEmail, password: loginPassword });
         if (res.error) throw new Error(res.error.message || 'Sign in failed');
         const u = res.data?.user;
@@ -97,7 +125,34 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setIsLoading(true);
     try {
       const orgName = `${fullName.trim()}'s Workspace`;
-      if (isConvexEnabled()) {
+      if (isSupabaseAuthEnabled() && supabase) {
+        const { data, error } = await supabase.auth.signUp({
+          email: signupEmail,
+          password: signupPassword,
+          options: {
+            data: {
+              full_name: fullName,
+              organization_id: 'org-default',
+            },
+          },
+        });
+        if (error) throw new Error(error.message || 'Sign up failed');
+        if (!data.session) {
+          showToast('Account created! Check your email to confirm before signing in.', 'success');
+          setMode('login');
+          return;
+        }
+        const u = data.user;
+        const profile = {
+          id: u?.id || 'user',
+          email: u?.email || signupEmail,
+          display_name: fullName,
+          full_name: fullName,
+          role: 'owner',
+        };
+        showToast(`Account created! Welcome, ${profile.display_name}.`, 'success');
+        onAuthSuccess(profile as any);
+      } else if (isConvexEnabled()) {
         const res = await authClient.signUp.email({ email: signupEmail, password: signupPassword, name: fullName });
         if (res.error) throw new Error(res.error.message || 'Sign up failed');
         await authClient.organization.create({ name: orgName, slug: orgName.toLowerCase().replace(/[^a-z0-9]+/g, '-') }).catch(() => {});
@@ -121,6 +176,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const handleGoogleAuth = async () => {
     setIsLoading(true);
     try {
+      if (isSupabaseAuthEnabled() && supabase) {
+        const returnTo =
+          sanitizeConsentReturnPath(new URLSearchParams(window.location.search).get('next')) ??
+          sanitizeConsentReturnPath(sessionStorage.getItem(OAUTH_RETURN_KEY));
+        const redirectTo = returnTo
+          ? `${window.location.origin}${returnTo}`
+          : `${window.location.origin}/#chat`;
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: { redirectTo },
+        });
+        if (error) throw new Error(error.message || 'Google sign in failed');
+        return;
+      }
       if (isConvexEnabled()) {
         await authClient.signIn.social({ provider: 'google', callbackURL: `${window.location.origin}/#chat` });
         return;

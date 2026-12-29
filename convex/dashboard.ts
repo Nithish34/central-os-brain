@@ -1,16 +1,44 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
+import { getOptionalIdentity } from "./lib/identity";
 
 export const getDashboardSnapshot = query({
   args: { organizationId: v.string() },
   handler: async (ctx, args) => {
-    const [documents, events, conflicts, auditLogs, integrations] = await Promise.all([
-      ctx.db.query("documents").withIndex("by_org", (q) => q.eq("organizationId", args.organizationId)).collect(),
-      ctx.db.query("companyEvents").withIndex("by_org", (q) => q.eq("organizationId", args.organizationId)).collect(),
-      ctx.db.query("conflicts").withIndex("by_org_status", (q) => q.eq("organizationId", args.organizationId)).collect(),
-      ctx.db.query("auditLogs").withIndex("by_org", (q) => q.eq("organizationId", args.organizationId)).collect(),
-      ctx.db.query("integrations").withIndex("by_org_provider", (q) => q.eq("organizationId", args.organizationId)).collect(),
+    const user = await getOptionalIdentity(ctx);
+
+    const [allDocuments, events, conflicts, auditLogs, userIntegrations] = await Promise.all([
+      ctx.db
+        .query("documents")
+        .withIndex("by_org", (q) => q.eq("organizationId", args.organizationId))
+        .take(200),
+      ctx.db
+        .query("companyEvents")
+        .withIndex("by_org", (q) => q.eq("organizationId", args.organizationId))
+        .take(200),
+      ctx.db
+        .query("conflicts")
+        .withIndex("by_org_status", (q) => q.eq("organizationId", args.organizationId))
+        .take(100),
+      ctx.db
+        .query("auditLogs")
+        .withIndex("by_org", (q) => q.eq("organizationId", args.organizationId))
+        .take(100),
+      user
+        ? ctx.db
+            .query("userIntegrations")
+            .withIndex("by_user_provider", (q) => q.eq("userId", user.userId))
+            .take(10)
+        : Promise.resolve([]),
     ]);
+
+    // Never expose another user's private synced Slack/GitHub documents.
+    const documents = allDocuments.filter((d) => {
+      if (d.visibilityScope === "private_user" || Boolean(d.ownerUserId)) {
+        return user !== null && d.ownerUserId === user.userId;
+      }
+      return true;
+    });
 
     const docMap = new Map(documents.map((d) => [d._id, d]));
     const evtMap = new Map(events.map((e) => [e._id, e]));
@@ -20,7 +48,7 @@ export const getDashboardSnapshot = query({
       const wfs = await ctx.db
         .query("workflowActions")
         .withIndex("by_conflict", (q) => q.eq("conflictId", c._id))
-        .collect();
+        .take(20);
       workflows.push(...wfs);
     }
 
@@ -123,7 +151,7 @@ export const getDashboardSnapshot = query({
         risk_level: a.riskLevel,
         layer: "Layer 0 — Execution",
       })),
-      integrations: integrations.map((i) => ({
+      integrations: userIntegrations.map((i) => ({
         id: i._id,
         provider: i.provider,
         name:
@@ -131,15 +159,7 @@ export const getDashboardSnapshot = query({
             ? "Slack Enterprise"
             : i.provider === "github"
               ? "GitHub Enterprise"
-              : i.provider === "notion"
-                ? "Notion Knowledge Base"
-                : i.provider === "jira"
-                  ? "Atlassian Jira Cloud"
-                  : i.provider === "teams"
-                    ? "Microsoft Teams"
-                    : i.provider === "gmail"
-                      ? "Google Workspace"
-                      : i.provider.toUpperCase(),
+              : String(i.provider).toUpperCase(),
         status: i.status,
         account_id: i.accountId ?? null,
         account_name: i.accountName ?? null,

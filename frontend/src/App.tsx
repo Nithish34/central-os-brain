@@ -13,10 +13,12 @@ import { LandingPage } from './components/landing/LandingPage';
 import { FloatingChatWidget } from './components/chat/FloatingChatWidget';
 import { AuthModal } from './components/auth/AuthModal';
 import { AuthPage } from './components/auth/AuthPage';
+import { OAuthConsentPage } from './components/auth/OAuthConsentPage';
 import { apiService, setAuthToken } from './services/api';
 import { identifyUser, resetAnalytics, trackEvent, trackViewChange } from './lib/posthog';
 import { isConvexEnabled } from './lib/backendMode';
 import { authClient } from './lib/authClient';
+import { consumeOAuthReturnPath, isSupabaseAuthEnabled, supabase } from './lib/supabaseClient';
 import { ConvexDashboardSubscriber } from './hooks/useCBrainData';
 import {
   Conflict,
@@ -342,7 +344,9 @@ export const AppContent: React.FC = () => {
               setUserProfile((prev) => (prev ? { ...prev, ...updated } : (updated as UserProfile)));
             }}
             onSignOut={() => {
-              if (isConvexEnabled()) {
+              if (isSupabaseAuthEnabled() && supabase) {
+                void supabase.auth.signOut();
+              } else if (isConvexEnabled()) {
                 void authClient.signOut();
               }
               localStorage.removeItem('cb_token');
@@ -372,6 +376,11 @@ export const AppContent: React.FC = () => {
     }
   };
 
+  // OAuth 2.1 consent route (served directly at pathname /oauth/consent)
+  if (window.location.pathname === '/oauth/consent') {
+    return <OAuthConsentPage />;
+  }
+
   // Dedicated Login / Register View
   if (currentView === 'login' || currentView === 'signup' || currentView === 'register' || currentView === 'auth') {
     return (
@@ -382,6 +391,11 @@ export const AppContent: React.FC = () => {
           setUserProfile(u);
           identifyUser(u);
           trackEvent('auth_success', { view: currentView });
+          const consentReturn = consumeOAuthReturnPath();
+          if (consentReturn) {
+            window.location.assign(consentReturn);
+            return;
+          }
           handleNavigate('chat');
           refreshAll();
         }}

@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "central-os-brain-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "SUPABASE_URL": "https://<YOUR-PROJECT-REF>.supabase.co",
+    "CONVEX_SITE_URL": "https://<YOUR-DEPLOYMENT>.convex.site"
+  }
+}

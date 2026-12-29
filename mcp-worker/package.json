@@ -1,0 +1,24 @@
+{
+  "name": "central-os-brain-mcp-worker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "mkdir -p .test-dist && ./node_modules/.bin/esbuild src/index.test.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=.test-dist/index.test.mjs && node --test .test-dist/index.test.mjs; rc=$?; rm -rf .test-dist; exit $rc"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.0.0",
+    "agents": "^0.22.0",
+    "jose": "^6.2.0",
+    "zod": "^4.1.8"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260701.0",
+    "typescript": "~5.7.2",
+    "wrangler": "^4.100.0"
+  }
+}

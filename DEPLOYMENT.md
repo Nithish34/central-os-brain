@@ -18,6 +18,8 @@ Production deployment uses **Convex** for the backend and **Cloudflare Pages** f
    ```bash
    npx convex env set --prod SITE_URL "https://<your-cloudflare-pages-domain>"
    npx convex env set --prod GEMINI_API_KEY "<your-gemini-key>"
+   npx convex env set --prod TOKEN_ENCRYPTION_KEY_CURRENT "v1:$(openssl rand -base64 32)"
+   npx convex env set --prod SUPABASE_URL "https://<project-ref>.supabase.co"
    npx convex env set --prod POSTHOG_PROJECT_TOKEN "<your-posthog-project-token>"
    npx convex env set --prod POSTHOG_HOST "https://us.i.posthog.com"
    npx convex env set --prod POSTHOG_PRIVACY_MODE "true"
@@ -42,9 +44,17 @@ Production deployment uses **Convex** for the backend and **Cloudflare Pages** f
    - `VITE_BACKEND_MODE=convex`
    - `VITE_CONVEX_URL=https://<deployment>.convex.cloud`
    - `VITE_CONVEX_SITE_URL=https://<deployment>.convex.site`
+   - `VITE_SUPABASE_URL=https://<project-ref>.supabase.co` *(enables Supabase Auth + `/oauth/consent` OAuth 2.1 flow)*
+   - `VITE_SUPABASE_ANON_KEY=<supabase-anon-or-publishable-key>`
    - `VITE_POSTHOG_KEY=<your-posthog-project-token>`
    - `VITE_POSTHOG_HOST=https://us.i.posthog.com`
 4. Trigger a deploy and verify the live site connects to Convex and emits events to PostHog.
+
+---
+
+## 3. Deploy MCP Worker (Optional — `mcp-worker/`)
+
+See [`mcp-worker/README.md`](./mcp-worker/README.md) and [`docs/pilot_mcp_eval.md`](./docs/pilot_mcp_eval.md) for configuring Supabase OAuth 2.1 Server, deploying the Cloudflare Worker (`/mcp` with `find_decision` and `explain_why`), and running the 20-question team pilot.
 
 ---
 

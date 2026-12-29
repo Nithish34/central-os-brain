@@ -69,7 +69,6 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
       if (isConvexEnabled() && convexClient) {
         const res = await convexClient.action(api.chat.sendMessage, {
           organizationId,
-          userId,
           message: text,
         });
         setMessages((prev) => {

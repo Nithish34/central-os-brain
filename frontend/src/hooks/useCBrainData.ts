@@ -1,7 +1,8 @@
-import { createElement, useEffect, useState } from 'react';
+import { createElement, Fragment, useEffect, useState } from 'react';
 import { useQuery, useMutation, useAction } from 'convex/react';
 import { convexApi as api } from '../lib/convexApi';
 import { authClient } from '../lib/authClient';
+import { isSupabaseAuthEnabled, supabase } from '../lib/supabaseClient';
 import type {
   Conflict,
   KnowledgeHealth,
@@ -38,39 +39,17 @@ const ActiveOrgSync: React.FC<{ onOrgChange: (orgId: string) => void }> = ({ onO
   return null;
 };
 
-export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps> = ({
-  onSnapshot,
-  onUser,
-  onLiveChange,
-  onLoadingChange,
-  onOrgChange,
-}) => {
-  const session = authClient.useSession();
-  const [orgId, setOrgId] = useState<string>('org-default');
-  const isSignedIn = Boolean(session.data?.user);
-
+const SnapshotSync: React.FC<
+  Pick<
+    ConvexDashboardSubscriberProps,
+    'onSnapshot' | 'onLiveChange' | 'onLoadingChange' | 'onOrgChange'
+  > & { orgId: string }
+> = ({ orgId, onSnapshot, onLiveChange, onLoadingChange, onOrgChange }) => {
   useEffect(() => {
     onOrgChange?.(orgId);
   }, [orgId, onOrgChange]);
 
   const snapshot = useQuery(api.dashboard.getDashboardSnapshot, { organizationId: orgId });
-
-  useEffect(() => {
-    if (session.data?.user) {
-      const u = session.data.user;
-      onUser({
-        id: u.id,
-        email: u.email,
-        display_name: u.name || u.email,
-        permissions: [],
-        role: 'owner',
-        avatar_url: u.image || undefined,
-      });
-    } else if (!session.isPending) {
-      setOrgId('org-default');
-      onUser(null);
-    }
-  }, [session.data, session.isPending, onUser]);
 
   useEffect(() => {
     if (snapshot === undefined) {
@@ -89,7 +68,91 @@ export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps>
     });
   }, [snapshot, onSnapshot, onLiveChange, onLoadingChange]);
 
-  return isSignedIn ? createElement(ActiveOrgSync, { onOrgChange: setOrgId }) : null;
+  return null;
+};
+
+const SupabaseConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps> = (props) => {
+  const [orgId, setOrgId] = useState<string>('org-default');
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const applyUser = (user: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null) => {
+      if (!active) return;
+      if (user) {
+        const meta = user.user_metadata ?? {};
+        const orgFromMeta =
+          typeof meta.organization_id === 'string' && meta.organization_id.trim()
+            ? meta.organization_id.trim()
+            : 'org-default';
+        setOrgId(orgFromMeta);
+        props.onUser({
+          id: user.id,
+          email: user.email || '',
+          display_name:
+            (typeof meta.full_name === 'string' && meta.full_name) ||
+            (typeof meta.name === 'string' && meta.name) ||
+            user.email ||
+            user.id,
+          permissions: [],
+          role: 'owner',
+          avatar_url: typeof meta.avatar_url === 'string' ? meta.avatar_url : undefined,
+        });
+      } else {
+        setOrgId('org-default');
+        props.onUser(null);
+      }
+    };
+
+    supabase.auth.getSession().then(({ data }) => {
+      applyUser(data.session?.user ?? null);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      applyUser(nextSession?.user ?? null);
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, [props.onUser]);
+
+  return createElement(SnapshotSync, { ...props, orgId });
+};
+
+const BetterAuthConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps> = (props) => {
+  const session = authClient.useSession();
+  const [orgId, setOrgId] = useState<string>('org-default');
+  const isSignedIn = Boolean(session.data?.user);
+
+  useEffect(() => {
+    if (session.data?.user) {
+      const u = session.data.user;
+      props.onUser({
+        id: u.id,
+        email: u.email,
+        display_name: u.name || u.email,
+        permissions: [],
+        role: 'owner',
+        avatar_url: u.image || undefined,
+      });
+    } else if (!session.isPending) {
+      setOrgId('org-default');
+      props.onUser(null);
+    }
+  }, [session.data, session.isPending, props.onUser]);
+
+  return createElement(
+    Fragment,
+    null,
+    createElement(SnapshotSync, { ...props, orgId }),
+    isSignedIn ? createElement(ActiveOrgSync, { onOrgChange: setOrgId }) : null,
+  );
+};
+
+export const ConvexDashboardSubscriber: React.FC<ConvexDashboardSubscriberProps> = (props) => {
+  return isSupabaseAuthEnabled()
+    ? createElement(SupabaseConvexDashboardSubscriber, props)
+    : createElement(BetterAuthConvexDashboardSubscriber, props);
 };
 
 export function useConvexActions() {
