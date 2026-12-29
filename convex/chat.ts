@@ -59,7 +59,8 @@ export const getOrgGroundingContext = internalQuery({
     }));
 
     const summaryDocs = docs
-      .filter((d) => d.type === "integration_summary")
+      .filter((d) => d.type === "integration_summary" || d.type === "slack_file")
+      .slice(0, 12)
       .map((d) => ({
         documentId: d._id,
         source: d.source,

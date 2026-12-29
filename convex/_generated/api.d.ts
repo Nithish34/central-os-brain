@@ -24,6 +24,7 @@ import type * as lib_posthog from "../lib/posthog.js";
 import type * as lib_supabaseStorage from "../lib/supabaseStorage.js";
 import type * as rag from "../rag.js";
 import type * as seed from "../seed.js";
+import type * as slackFilesNode from "../slackFilesNode.js";
 import type * as workflows from "../workflows.js";
 
 import type {
@@ -49,6 +50,7 @@ declare const fullApi: ApiFromModules<{
   "lib/supabaseStorage": typeof lib_supabaseStorage;
   rag: typeof rag;
   seed: typeof seed;
+  slackFilesNode: typeof slackFilesNode;
   workflows: typeof workflows;
 }>;
 
