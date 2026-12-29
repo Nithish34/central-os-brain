@@ -91,7 +91,7 @@ const BRAND: Record<string, { from: string; to: string; glow: string; bg: string
 };
 
 const SCOPES: Record<string, string[]> = {
-  slack:  ['channels:history', 'channels:read', 'chat:write', 'groups:history', 'groups:read', 'im:history', 'mpim:history', 'users:read'],
+  slack:  ['channels:history', 'channels:read', 'chat:write', 'files:read', 'groups:history', 'groups:read', 'im:history', 'mpim:history', 'users:read'],
   github: ['repo', 'read:org', 'pull_requests:read', 'issues:read'],
   notion: ['read_content', 'read_user', 'read_comments'],
   jira:   ['read:jira-work', 'read:jira-user', 'write:jira-work'],

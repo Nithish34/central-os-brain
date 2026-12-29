@@ -489,11 +489,91 @@ class SlackMessageReadingService:
         return evt
 
     @classmethod
+    def verify_connection_scopes(cls, connection: SlackConnection) -> Dict[str, Any]:
+        """
+        Inspect the live Slack token's actually granted OAuth scopes via `auth.test`
+        (`x-oauth-scopes` response header) and test `files.list` access.
+        Note: Adding a scope in the Slack App dashboard does NOT update existing tokens
+        until the app is reinstalled / re-authorized via OAuth.
+        """
+        try:
+            plain_token = connection.get_token()
+        except Exception as e:
+            return {"status": "error", "error": f"decryption_failed: {e}"}
+
+        client = WebClient(token=plain_token)
+        granted_scopes: List[str] = []
+        auth_ok = False
+        auth_error: Optional[str] = None
+        team_id: Optional[str] = None
+        bot_user_id: Optional[str] = None
+
+        try:
+            auth_resp = client.auth_test()
+            auth_ok = bool(auth_resp.get("ok"))
+            team_id = auth_resp.get("team_id")
+            bot_user_id = auth_resp.get("user_id")
+            headers = getattr(auth_resp, "headers", None) or {}
+            scope_header = headers.get("x-oauth-scopes") or headers.get("X-OAuth-Scopes") or ""
+            granted_scopes = [s.strip() for s in scope_header.split(",") if s.strip()]
+        except SlackApiError as e:
+            auth_error = e.response.get("error", "auth_test_failed")
+
+        missing_scopes = [s for s in SLACK_SCOPES if s not in granted_scopes] if granted_scopes else []
+
+        files_api_ok = False
+        files_api_error: Optional[str] = None
+        files_visible_count = 0
+        try:
+            fl = client.files_list(count=1)
+            files_api_ok = bool(fl.get("ok"))
+            paging = fl.get("paging") or {}
+            files_visible_count = int(paging.get("total", len(fl.get("files") or [])))
+        except SlackApiError as e:
+            files_api_error = e.response.get("error", "files_list_failed")
+
+        has_files_read = ("files:read" in granted_scopes) or files_api_ok
+
+        return {
+            "status": "ok" if (auth_ok and has_files_read and files_api_ok) else "missing_scope_or_error",
+            "auth_ok": auth_ok,
+            "auth_error": auth_error,
+            "team_id": team_id or connection.slack_team_id,
+            "bot_user_id": bot_user_id,
+            "granted_scopes": granted_scopes,
+            "required_scopes": list(SLACK_SCOPES),
+            "missing_scopes": missing_scopes,
+            "has_files_read": has_files_read,
+            "files_api_ok": files_api_ok,
+            "files_api_error": files_api_error,
+            "files_visible_count": files_visible_count,
+            "reauthorize_required": bool(not has_files_read or missing_scopes),
+        }
+
+    @classmethod
+    def _hydrate_file_objects(cls, client: WebClient, files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Fill missing download/preview metadata using `files.info` when available."""
+        hydrated: List[Dict[str, Any]] = []
+        for f in files or []:
+            if not isinstance(f, dict):
+                continue
+            if not f.get("url_private_download") and not f.get("url_private") and f.get("id"):
+                try:
+                    info_resp = client.files_info(file=f["id"])
+                    if info_resp.get("ok") and isinstance(info_resp.get("file"), dict):
+                        f = info_resp["file"]
+                except SlackApiError as e:
+                    logger.debug("files.info failed for %s: %s", f.get("id"), e.response.get("error"))
+            hydrated.append(f)
+        return hydrated
+
+    @classmethod
     def poll_connection(cls, connection: SlackConnection, db: Session) -> Dict[str, Any]:
         """
-        Polls Slack conversations for an active SlackConnection.
+        Polls Slack conversations and `files.list` for an active SlackConnection.
         Fetches public/private channels, reads up to 20 messages per channel,
-        deduplicates using cursors, processes messages, and handles auth errors.
+        deduplicates using cursors, indexes all accessible files (including thread,
+        DM, and previously shared files via `files.list`), and handles auth errors.
         """
         if not connection.is_active:
             return {"status": "inactive", "messages_processed": 0}
@@ -509,9 +589,11 @@ class SlackMessageReadingService:
 
         client = WebClient(token=plain_token)
         messages_processed = 0
+        files_indexed = 0
+        files_read_error: Optional[str] = None
 
         try:
-            # 1. Fetch channels list
+            # 1. Fetch channels list (best-effort include public/private)
             conv_resp = client.conversations_list(
                 types="public_channel,private_channel",
                 exclude_archived=True,
@@ -520,10 +602,12 @@ class SlackMessageReadingService:
             channels = conv_resp.get("channels", [])
 
             channel_cursors = connection.get_channel_cursors()
+            channel_names: Dict[str, str] = {}
 
             for chan in channels:
                 chan_id = chan.get("id")
                 chan_name = chan.get("name", "general")
+                channel_names[chan_id] = chan_name
                 last_ts = channel_cursors.get(chan_id, "0")
 
                 try:
@@ -555,8 +639,9 @@ class SlackMessageReadingService:
                             if is_new and float(msg_ts) > float(last_ts):
                                 files_summary: List[Dict[str, Any]] = []
                                 if has_files:
+                                    hydrated_files = cls._hydrate_file_objects(client, msg_files)
                                     files_summary = SlackFileProcessor.process_message_files(
-                                        files=msg_files,
+                                        files=hydrated_files,
                                         slack_token=plain_token,
                                         organization_id=org_id,
                                         channel_id=chan_id,
@@ -564,6 +649,7 @@ class SlackMessageReadingService:
                                         sender_id=msg.get("user", "U_UNKNOWN"),
                                         db=db,
                                     )
+                                    files_indexed += sum(1 for f in files_summary if f.get("status") == "indexed")
 
                                 cls.process_slack_message(
                                     user_id=connection.user_id,
@@ -592,14 +678,47 @@ class SlackMessageReadingService:
                         continue
                     logger.warning(f"Error fetching history for channel {chan_id}: {err_code}")
 
+            # 3. Direct `files.list` sweep: catches files shared in threads, DMs, or before cursor
+            try:
+                files_resp = client.files_list(count=50)
+                if files_resp.get("ok"):
+                    for f in files_resp.get("files") or []:
+                        if not isinstance(f, dict):
+                            continue
+                        f_channels = f.get("channels") or f.get("groups") or f.get("ims") or []
+                        f_chan_id = f_channels[0] if f_channels else "shared"
+                        f_chan_name = channel_names.get(f_chan_id, f_chan_id)
+                        summary = SlackFileProcessor.process_single_file(
+                            file_obj=f,
+                            slack_token=plain_token,
+                            organization_id=org_id,
+                            channel_id=f_chan_id,
+                            channel_name=f_chan_name,
+                            sender_id=f.get("user", "U_UNKNOWN"),
+                            db=db,
+                        )
+                        if summary.get("status") == "indexed":
+                            files_indexed += 1
+            except SlackApiError as file_err:
+                files_read_error = file_err.response.get("error", "files_list_error")
+                logger.warning(
+                    "Slack files.list failed for connection %s: %s (ensure files:read is granted & workspace re-authorized)",
+                    connection.id,
+                    files_read_error,
+                )
+
             connection.last_polled_at = utcnow()
             db.commit()
 
-            return {
+            result: Dict[str, Any] = {
                 "status": "success",
                 "messages_processed": messages_processed,
+                "files_indexed": files_indexed,
                 "team_id": connection.slack_team_id,
             }
+            if files_read_error:
+                result["files_read_error"] = files_read_error
+            return result
 
         except SlackApiError as e:
             error_code = e.response.get("error", "unknown")

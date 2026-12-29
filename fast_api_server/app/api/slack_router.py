@@ -229,6 +229,25 @@ def disconnect_slack(
     return {"status": "disconnected", "message": "Slack workspace disconnected successfully."}
 
 
+@router.get("/verify-scopes", summary="Verify live Slack token scopes and files:read access")
+def verify_slack_scopes(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Calls Slack `auth.test` and `files.list(count=1)` using the current user's stored token
+    to verify which scopes are actually granted (and whether re-authorization is needed).
+    """
+    conn = db.query(SlackConnection).filter(
+        SlackConnection.user_id == current_user.id,
+        SlackConnection.is_active == True,
+    ).first()
+    if not conn:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No active Slack connection found.")
+
+    return SlackMessageReadingService.verify_connection_scopes(conn)
+
+
 @router.post("/poll-now", summary="Manually trigger message polling for current user's Slack connection")
 def poll_slack_now(
     background_tasks: BackgroundTasks,

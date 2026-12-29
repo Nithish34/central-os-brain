@@ -282,6 +282,32 @@ class SlackConnector(BaseConnector):
                                                 "tags": tags,
                                                 "files": files_summary,
                                             })
+                        # Also sweep files.list so thread/DM/older shared files are indexed
+                        files_res = await client.get(
+                            "https://slack.com/api/files.list?count=50",
+                            headers=headers,
+                        )
+                        files_data = files_res.json()
+                        if files_data.get("ok"):
+                            for f in files_data.get("files") or []:
+                                if not isinstance(f, dict):
+                                    continue
+                                f_channels = f.get("channels") or f.get("groups") or f.get("ims") or []
+                                f_chan_id = f_channels[0] if f_channels else "shared"
+                                SlackFileProcessor.process_single_file(
+                                    file_obj=f,
+                                    slack_token=token,
+                                    organization_id=organization_id,
+                                    channel_id=f_chan_id,
+                                    channel_name=f_chan_id,
+                                    sender_id=f.get("user", "Slack Member"),
+                                    db=db,
+                                )
+                        elif files_data.get("error"):
+                            logger.warning(
+                                "Slack files.list error during initial_sync: %s",
+                                files_data.get("error"),
+                            )
                 except Exception as api_err:
                     logger.warning(f"Live Slack API conversations fetch warning: {api_err}")
 
@@ -408,31 +434,97 @@ class SlackConnector(BaseConnector):
         if existing:
             return {"status": "duplicate_ignored", "event_id": event_id}
 
-        # Ingest new Slack event
+        # Ingest new Slack event (and any attached/shared files)
         text = event_data.get("text", "")
-        user = event_data.get("user", "Slack User")
-        channel = event_data.get("channel", "general")
+        user = event_data.get("user") or event_data.get("user_id") or "Slack User"
+        channel = event_data.get("channel") or event_data.get("channel_id") or "general"
+        evt_type = event_data.get("type", "")
         now_iso = datetime.now(timezone.utc).isoformat()
+
+        files_summary: List[Dict[str, Any]] = []
+        raw_files: List[Dict[str, Any]] = []
+        if isinstance(event_data.get("files"), list):
+            raw_files.extend(event_data["files"])
+        if evt_type == "file_shared" and event_data.get("file_id"):
+            raw_files.append({"id": event_data["file_id"]})
+
+        if raw_files:
+            integration = db.query(IntegrationAccount).filter(
+                IntegrationAccount.organization_id == organization_id,
+                IntegrationAccount.provider == self.provider,
+            ).first()
+            token = ""
+            if integration and integration.encrypted_access_token:
+                try:
+                    token = await self.refresh_token_if_needed(integration, db)
+                except Exception as tok_err:
+                    logger.warning("Could not obtain Slack token for webhook file processing: %s", tok_err)
+
+            hydrated_files: List[Dict[str, Any]] = []
+            for f in raw_files:
+                if not isinstance(f, dict):
+                    continue
+                if token and not f.get("url_private_download") and f.get("id"):
+                    try:
+                        async with httpx.AsyncClient(timeout=15.0) as client:
+                            info_res = await client.get(
+                                "https://slack.com/api/files.info",
+                                params={"file": f["id"]},
+                                headers={"Authorization": f"Bearer {token}"},
+                            )
+                            info_data = info_res.json()
+                            if info_data.get("ok") and isinstance(info_data.get("file"), dict):
+                                f = info_data["file"]
+                    except Exception as info_err:
+                        logger.debug("files.info webhook error for %s: %s", f.get("id"), info_err)
+                hydrated_files.append(f)
+
+            files_summary = SlackFileProcessor.process_message_files(
+                files=hydrated_files,
+                slack_token=token,
+                organization_id=organization_id,
+                channel_id=channel,
+                channel_name=channel,
+                sender_id=user,
+                db=db,
+            )
+
+        effective_content = (text or "").strip()
+        if files_summary:
+            file_lines = [
+                f"- {f.get('name', 'file')} ({f.get('extraction_method', 'indexed')}, doc_id: {f.get('document_id', 'n/a')})"
+                for f in files_summary
+            ]
+            files_block = "Shared files:\n" + "\n".join(file_lines)
+            effective_content = f"{effective_content}\n\n{files_block}".strip() if effective_content else files_block
+
+        title_snippet = (text or "").strip()[:50]
+        if not title_snippet and files_summary:
+            title_snippet = f"Shared {len(files_summary)} file(s): {files_summary[0].get('name', 'file')}"[:50]
 
         evt = CompanyEvent(
             id=f"evt-slack-webhook-{uuid.uuid4().hex[:8]}",
             organization_id=organization_id,
             provider_event_id=event_id,
             source="Slack",
-            type=payload.get("type", "event_callback"),
-            title=f"Slack #{channel}: {text[:50]}...",
-            content=text,
+            type="file.shared" if files_summary else payload.get("type", "event_callback"),
+            title=f"Slack #{channel}: {title_snippet}...",
+            content=effective_content,
             author=user,
             owner="Platform Engineering",
             timestamp=now_iso,
             authority_score=0.90,
             freshness_score=1.0,
             pipeline_stage="processed",
-            event_type_normalized="operational_decision",
+            event_type_normalized="file_shared" if files_summary else "operational_decision",
             ingestion_source="slack-webhook",
             vector_indexed=True,
         )
-        evt.tags = ["slack", "realtime", channel]
+        tags = ["slack", "realtime", channel]
+        if files_summary:
+            tags.append("slack-file")
+            evt.metadata_json = {"files": files_summary}
+        evt.tags = tags
         db.add(evt)
 
         # Update integration counter

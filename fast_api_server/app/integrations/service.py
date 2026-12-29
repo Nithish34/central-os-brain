@@ -14,7 +14,7 @@ INTEGRATION_REGISTRY: Dict[Provider, IntegrationStatus] = {
         events_ingested=42,
         last_sync=datetime.now().astimezone().isoformat(timespec="seconds"),
         webhook_endpoint="/api/v1/ingestion/slack/events",
-        scopes=["channels:history", "groups:history", "chat:write", "users:read"],
+        scopes=["channels:history", "channels:read", "chat:write", "files:read", "groups:history", "groups:read", "im:history", "mpim:history", "users:read"],
     ),
     Provider.GITHUB: IntegrationStatus(
         provider=Provider.GITHUB,

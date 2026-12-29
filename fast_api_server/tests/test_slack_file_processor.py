@@ -306,3 +306,116 @@ def test_poller_processes_file_share_and_deduplicates(user_a_employee, db):
             db=db,
         )
         assert again["status"] == "already_indexed"
+
+
+def test_all_scope_definitions_include_files_read():
+    from pathlib import Path
+    from app.integrations.connectors.slack import SlackConnector
+
+    root = Path(__file__).resolve().parents[2]
+    assert "files:read" in SLACK_SCOPES
+    assert "files:read" in SlackConnector.DEFAULT_SCOPES
+
+    svc_text = (root / "fast_api_server/app/integrations/service.py").read_text(encoding="utf-8")
+    assert "files:read" in svc_text
+
+    ui_text = (root / "frontend/src/components/views/IntegrationsView.tsx").read_text(encoding="utf-8")
+    scopes_block = ui_text.split("const SCOPES", 1)[1].split("};", 1)[0]
+    slack_line = next((line for line in scopes_block.splitlines() if line.strip().startswith("slack:")), "")
+    assert "files:read" in slack_line
+
+
+def test_verify_scopes_detects_missing_and_granted(client_a_employee, user_a_employee, db):
+    from slack_sdk.errors import SlackApiError
+
+    conn = SlackConnection(
+        id=f"sconn-vscope-{uuid.uuid4().hex[:6]}",
+        user_id=user_a_employee.id,
+        slack_team_id="T_VSCOPE",
+        is_active=True,
+    )
+    conn.set_token("xoxb-vscope-token")
+    db.add(conn)
+    db.commit()
+
+    # Case 1: token missing files:read
+    mock_client_missing = MagicMock()
+    auth_resp = MagicMock()
+    auth_resp.get.side_effect = lambda k, d=None: {"ok": True, "team_id": "T_VSCOPE", "user_id": "U_BOT"}.get(k, d)
+    auth_resp.headers = {"x-oauth-scopes": "channels:history,channels:read,chat:write"}
+    mock_client_missing.auth_test.return_value = auth_resp
+    err_resp = MagicMock()
+    err_resp.get.return_value = "missing_scope"
+    mock_client_missing.files_list.side_effect = SlackApiError("missing_scope", err_resp)
+
+    with patch("app.services.slack_service.WebClient", return_value=mock_client_missing):
+        res = SlackMessageReadingService.verify_connection_scopes(conn)
+        assert res["has_files_read"] is False
+        assert res["files_api_ok"] is False
+        assert res["files_api_error"] == "missing_scope"
+        assert "files:read" in res["missing_scopes"]
+        assert res["reauthorize_required"] is True
+
+    # Case 2: token granted files:read via GET /api/slack/verify-scopes
+    mock_client_ok = MagicMock()
+    auth_ok = MagicMock()
+    auth_ok.get.side_effect = lambda k, d=None: {"ok": True, "team_id": "T_VSCOPE", "user_id": "U_BOT"}.get(k, d)
+    auth_ok.headers = {"x-oauth-scopes": ",".join(SLACK_SCOPES)}
+    mock_client_ok.auth_test.return_value = auth_ok
+    mock_client_ok.files_list.return_value = {"ok": True, "files": [{"id": "F1"}], "paging": {"total": 7}}
+
+    with patch("app.services.slack_service.WebClient", return_value=mock_client_ok):
+        resp = client_a_employee.get("/api/slack/verify-scopes")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "ok"
+        assert data["has_files_read"] is True
+        assert data["files_api_ok"] is True
+        assert data["files_visible_count"] == 7
+        assert data["reauthorize_required"] is False
+
+
+def test_poller_files_list_catches_older_or_thread_files(user_a_employee, db):
+    run_id = uuid.uuid4().hex[:6]
+    conn = SlackConnection(
+        id=f"sconn-flist-{run_id}",
+        user_id=user_a_employee.id,
+        slack_team_id=f"T_FLIST_{run_id}",
+        is_active=True,
+    )
+    conn.set_token("xoxb-flist-token")
+    db.add(conn)
+    db.commit()
+
+    fid = f"FLIST{run_id.upper()}"
+    mock_client = MagicMock()
+    mock_client.conversations_list.return_value = {"ok": True, "channels": [{"id": "C_OLD", "name": "general"}]}
+    # No new messages in channel history (cursor already passed or file was in a thread/DM)
+    mock_client.conversations_history.return_value = {"ok": True, "messages": []}
+    mock_client.files_list.return_value = {
+        "ok": True,
+        "files": [
+            {
+                "id": fid,
+                "name": "thread_notes.md",
+                "title": "Thread Architecture Notes",
+                "mimetype": "text/markdown",
+                "filetype": "markdown",
+                "user": "U_BOB",
+                "channels": ["C_OLD"],
+                "url_private_download": f"https://files.slack.com/files-pri/T1-{fid}/download/thread_notes.md",
+            }
+        ],
+    }
+
+    with patch("app.services.slack_service.WebClient", return_value=mock_client), patch.object(
+        SlackFileProcessor, "download_slack_file", return_value=(b"# Thread Notes\nUse Redis Streams.", None)
+    ), patch("app.services.slack_file_processor.VectorStoreService.upsert_chunk_embedding") as mock_upsert:
+        res = SlackMessageReadingService.poll_connection(conn, db)
+        assert res["status"] == "success"
+        assert res["files_indexed"] == 1
+        assert mock_upsert.call_count >= 1
+
+        doc = db.query(Document).filter(Document.source == "Slack", Document.title.contains("Thread Architecture Notes")).first()
+        assert doc is not None
+        assert "Use Redis Streams." in doc.content

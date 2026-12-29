@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.document import Document, DocumentChunk
+from app.services.layer1_data.vector_store import VectorStoreService
 from app.services.layer2_intelligence.rag_engine import RAGEngineService
 
 logger = logging.getLogger(__name__)
@@ -621,22 +622,26 @@ def _extract_tar_archive(data: bytes, depth: int = 0) -> str:
 
 
 def _index_document_chunks(db: Session, doc: Document) -> int:
-    """Replace DocumentChunk records for a Document so Hybrid RAG immediately sees it."""
+    """Replace DocumentChunk records for a Document so Hybrid RAG (JSON + pgvector) sees it."""
     db.query(DocumentChunk).filter(DocumentChunk.document_id == doc.id).delete()
     raw_chunks = RAGEngineService.chunk_text(doc.content)
     for idx, chunk_content in enumerate(raw_chunks):
         emb = RAGEngineService.generate_embedding(f"{doc.title} {chunk_content}")
-        db.add(
-            DocumentChunk(
-                id=f"chunk-{doc.id}-{idx + 1}"[:64],
-                organization_id=doc.organization_id,
-                document_id=doc.id,
-                chunk_index=idx,
-                content=chunk_content,
-                embedding_json=json.dumps(emb),
-                token_count=len(chunk_content.split()),
-            )
+        chunk = DocumentChunk(
+            id=f"chunk-{doc.id}-{idx + 1}"[:64],
+            organization_id=doc.organization_id,
+            document_id=doc.id,
+            chunk_index=idx,
+            content=chunk_content,
+            embedding_json=json.dumps(emb),
+            token_count=len(chunk_content.split()),
         )
+        db.add(chunk)
+        db.flush()
+        try:
+            VectorStoreService.upsert_chunk_embedding(db, chunk, emb)
+        except Exception as exc:
+            logger.debug("pgvector upsert skipped for chunk %s: %s", chunk.id, exc)
     doc.chunk_count = len(raw_chunks)
     return len(raw_chunks)
 
