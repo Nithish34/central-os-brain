@@ -16,6 +16,7 @@ from app.models.event import CompanyEvent
 from app.models.document import Document
 from app.models.audit import AuditLog
 from app.integrations.base import BaseConnector
+from app.services.slack_file_processor import SlackFileProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class SlackConnector(BaseConnector):
         "channels:history",
         "channels:read",
         "chat:write",
+        "files:read",
         "groups:history",
         "groups:read",
         "im:history",
@@ -242,14 +244,43 @@ class SlackConnector(BaseConnector):
                                 hist_data = hist_res.json()
                                 if hist_data.get("ok"):
                                     for m in hist_data.get("messages", []):
-                                        if m.get("type") == "message" and "subtype" not in m and m.get("text"):
+                                        subtype = m.get("subtype")
+                                        m_files = m.get("files") or []
+                                        has_files = isinstance(m_files, list) and len(m_files) > 0
+                                        if m.get("type") == "message" and (subtype is None or subtype == "file_share") and (m.get("text") or has_files):
+                                            files_summary: List[Dict[str, Any]] = []
+                                            if has_files:
+                                                files_summary = SlackFileProcessor.process_message_files(
+                                                    files=m_files,
+                                                    slack_token=token,
+                                                    organization_id=organization_id,
+                                                    channel_id=ch_id,
+                                                    channel_name=ch_name,
+                                                    sender_id=m.get("user", "Slack Member"),
+                                                    db=db,
+                                                )
+                                            msg_text = (m.get("text") or "").strip()
+                                            if files_summary:
+                                                file_lines = [
+                                                    f"- {f.get('name', 'file')} ({f.get('extraction_method', 'indexed')}, doc_id: {f.get('document_id', 'n/a')})"
+                                                    for f in files_summary
+                                                ]
+                                                files_block = "Shared files:\n" + "\n".join(file_lines)
+                                                msg_text = f"{msg_text}\n\n{files_block}".strip() if msg_text else files_block
+                                            title_text = (m.get("text") or "").strip()[:50]
+                                            if not title_text and files_summary:
+                                                title_text = f"Shared {len(files_summary)} file(s): {files_summary[0].get('name', 'file')}"[:50]
+                                            tags = ["slack", "realtime", ch_name]
+                                            if files_summary:
+                                                tags.append("slack-file")
                                             sample_messages.append({
                                                 "event_id": f"slack_{ch_id}_{m.get('ts')}",
                                                 "channel": f"#{ch_name}",
                                                 "user": m.get("user", "Slack Member"),
-                                                "text": m.get("text"),
-                                                "title": f"Slack #{ch_name}: {m.get('text')[:50]}...",
-                                                "tags": ["slack", "realtime", ch_name],
+                                                "text": msg_text,
+                                                "title": f"Slack #{ch_name}: {title_text}...",
+                                                "tags": tags,
+                                                "files": files_summary,
                                             })
                 except Exception as api_err:
                     logger.warning(f"Live Slack API conversations fetch warning: {api_err}")
@@ -305,6 +336,8 @@ class SlackConnector(BaseConnector):
                         vector_indexed=True,
                     )
                     evt.tags = list(msg["tags"]) if isinstance(msg.get("tags"), list) else []
+                    if msg.get("files"):
+                        evt.metadata_json = {"files": msg["files"]}
                     db.add(evt)
                     ingested_count += 1
 

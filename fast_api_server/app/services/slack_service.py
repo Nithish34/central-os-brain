@@ -16,6 +16,7 @@ from app.models.user import User
 from app.models.event import CompanyEvent
 from app.models.audit import AuditLog
 from app.models.integration import IntegrationAccount, IntegrationStatusEnum
+from app.services.slack_file_processor import SlackFileProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ SLACK_SCOPES = [
     "channels:history",
     "channels:read",
     "chat:write",
+    "files:read",
     "groups:history",
     "groups:read",
     "im:history",
@@ -424,9 +426,10 @@ class SlackMessageReadingService:
         timestamp: str,
         sender_id: str,
         db: Session,
+        files_summary: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[CompanyEvent]:
         """
-        Internal event handler for newly detected Slack messages.
+        Internal event handler for newly detected Slack messages (including file shares).
         Persists as canonical CompanyEvent and indexes into knowledge base.
         """
         event_id = f"slack_polled_{slack_team_id}_{channel_id}_{timestamp.replace('.', '_')}"
@@ -441,26 +444,45 @@ class SlackMessageReadingService:
         if existing:
             return existing
 
+        files_summary = files_summary or []
+        effective_text = (message_text or "").strip()
+        if files_summary:
+            file_lines = [
+                f"- {f.get('name', 'file')} ({f.get('extraction_method', 'indexed')}, doc_id: {f.get('document_id', 'n/a')})"
+                for f in files_summary
+            ]
+            files_block = "Shared files:\n" + "\n".join(file_lines)
+            effective_text = f"{effective_text}\n\n{files_block}".strip() if effective_text else files_block
+
+        title_snippet = (message_text or "").strip()[:60]
+        if not title_snippet and files_summary:
+            title_snippet = f"Shared {len(files_summary)} file(s): {files_summary[0].get('name', 'file')}"[:60]
+
         now_iso = datetime.now(timezone.utc).isoformat()
         evt = CompanyEvent(
             id=f"evt-slack-msg-{uuid.uuid4().hex[:8]}",
             organization_id=organization_id,
             provider_event_id=event_id,
             source="Slack",
-            type="message.created",
-            title=f"Slack #{channel_name}: {message_text[:60]}...",
-            content=message_text,
+            type="file.shared" if files_summary else "message.created",
+            title=f"Slack #{channel_name}: {title_snippet}..." if title_snippet else f"Slack #{channel_name}",
+            content=effective_text,
             author=sender_id,
             owner="Slack User",
             timestamp=now_iso,
             authority_score=0.90,
             freshness_score=1.0,
             pipeline_stage="processed",
-            event_type_normalized="chat_message",
+            event_type_normalized="file_shared" if files_summary else "chat_message",
             ingestion_source="slack-poller",
             vector_indexed=True,
         )
-        evt.tags = ["slack", "realtime", channel_name, channel_id]
+        tags = ["slack", "realtime", channel_name, channel_id]
+        if files_summary:
+            tags.append("slack-file")
+        evt.tags = tags
+        if files_summary:
+            evt.metadata_json = {"files": files_summary}
         db.add(evt)
         db.commit()
         db.refresh(evt)
@@ -519,14 +541,30 @@ class SlackMessageReadingService:
                     latest_seen_ts = last_ts
 
                     for msg in reversed(messages):  # Process chronologically
-                        # Filter out message subtypes (channel joins, etc.) if only user text is needed
-                        if msg.get("type") == "message" and "subtype" not in msg and msg.get("text"):
+                        subtype = msg.get("subtype")
+                        msg_files = msg.get("files") or []
+                        has_files = isinstance(msg_files, list) and len(msg_files) > 0
+                        is_supported_subtype = (subtype is None) or (subtype == "file_share")
+
+                        if msg.get("type") == "message" and is_supported_subtype and (msg.get("text") or has_files):
                             msg_ts = msg.get("ts", "")
                             # Deduplication check
                             dedup_key = f"slack:msg_dedup:{connection.slack_team_id}:{chan_id}:{msg_ts}"
                             is_new = redis_client.check_and_set_dedup(dedup_key, ttl_seconds=86400 * 7)
 
                             if is_new and float(msg_ts) > float(last_ts):
+                                files_summary: List[Dict[str, Any]] = []
+                                if has_files:
+                                    files_summary = SlackFileProcessor.process_message_files(
+                                        files=msg_files,
+                                        slack_token=plain_token,
+                                        organization_id=org_id,
+                                        channel_id=chan_id,
+                                        channel_name=chan_name,
+                                        sender_id=msg.get("user", "U_UNKNOWN"),
+                                        db=db,
+                                    )
+
                                 cls.process_slack_message(
                                     user_id=connection.user_id,
                                     organization_id=org_id,
@@ -537,6 +575,7 @@ class SlackMessageReadingService:
                                     timestamp=msg_ts,
                                     sender_id=msg.get("user", "U_UNKNOWN"),
                                     db=db,
+                                    files_summary=files_summary,
                                 )
                                 messages_processed += 1
 

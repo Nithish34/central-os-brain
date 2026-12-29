@@ -55,12 +55,29 @@ class SlackEventNormalizer(BaseEventNormalizer):
             resource_url=f"https://slack.com/archives/{channel_id}/p{ts_str.replace('.', '')}",
         )
 
+        files_meta = []
+        for f in (msg_data.get("files") or event.get("files") or []):
+            if isinstance(f, dict):
+                files_meta.append({
+                    "id": f.get("id"),
+                    "name": f.get("name"),
+                    "title": f.get("title"),
+                    "mimetype": f.get("mimetype"),
+                    "filetype": f.get("filetype"),
+                    "size": f.get("size"),
+                    "mode": f.get("mode"),
+                    "url_private_download": f.get("url_private_download"),
+                    "url_private": f.get("url_private"),
+                    "permalink": f.get("permalink"),
+                })
+
         event_payload = {
             "text": text,
             "channel": channel_id,
             "thread_ts": event.get("thread_ts"),
             "subtype": subtype,
             "raw_text": text,
+            "files": files_meta,
         }
 
         return create_canonical_event(
