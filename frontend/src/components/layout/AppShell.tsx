@@ -5,6 +5,7 @@ import {
   BookOpen,
   CheckCircle2,
   Plug,
+  Terminal,
   Settings,
   HelpCircle,
   Sun,
@@ -99,6 +100,13 @@ export const AppShell: React.FC<AppShellProps> = ({
       label: 'Connections',
       sublabel: 'Slack, Notion, GitHub',
       icon: <Plug size={16} />,
+      badge: null as React.ReactNode,
+    },
+    {
+      id: 'mcp',
+      label: 'MCP',
+      sublabel: 'Connect AI clients',
+      icon: <Terminal size={16} />,
       badge: null as React.ReactNode,
     },
   ];

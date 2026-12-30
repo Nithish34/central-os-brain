@@ -8,6 +8,7 @@ import {
   Workflow,
   ShieldCheck,
   Grid,
+  Terminal,
   Settings,
   UserCheck,
   Activity,
@@ -83,6 +84,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       category: 'Navigation',
       icon: <Grid size={16} color="#10b981" />,
       action: () => { onNavigate('integrations'); onClose(); },
+    },
+    {
+      id: 'nav-mcp',
+      title: 'MCP Server Setup & Client Commands',
+      category: 'Navigation',
+      icon: <Terminal size={16} color="#818cf8" />,
+      action: () => { onNavigate('mcp'); onClose(); },
     },
     {
       id: 'nav-settings',

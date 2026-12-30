@@ -6,6 +6,7 @@ import { ConflictInboxView } from './components/views/ConflictInboxView';
 import { ReviewedConflictsView } from './components/views/ReviewedConflictsView';
 import { ExploreView } from './components/views/ExploreView';
 import { IntegrationsView } from './components/views/IntegrationsView';
+import { McpView } from './components/views/McpView';
 import { SettingsView } from './components/views/SettingsView';
 import { HelpView } from './components/views/HelpView';
 import { ProfileView } from './components/views/ProfileView';
@@ -313,6 +314,14 @@ export const AppContent: React.FC = () => {
             isLoading={isIntegrationsLoading}
             organizationId={activeOrgId}
             onRefreshAll={refreshAll}
+            onNavigate={handleNavigate}
+          />
+        );
+      case 'mcp':
+        return (
+          <McpView
+            integrations={integrations}
+            currentUser={userProfile}
             onNavigate={handleNavigate}
           />
         );

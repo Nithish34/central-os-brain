@@ -9,8 +9,11 @@ export default {
     ...(supabaseUrl
       ? [
           {
-            domain: `${supabaseUrl}/auth/v1`,
+            type: "customJwt" as const,
+            issuer: `${supabaseUrl}/auth/v1`,
             applicationID: "authenticated",
+            jwks: `${supabaseUrl}/auth/v1/.well-known/jwks.json`,
+            algorithm: "ES256" as const,
           },
         ]
       : []),

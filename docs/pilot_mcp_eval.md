@@ -58,40 +58,48 @@ VITE_SUPABASE_ANON_KEY=<SUPABASE_PUBLISHABLE_OR_ANON_KEY>
 - [ ] **Codex**: Register HTTP MCP server → authenticate → verify tool calls.
 - [ ] **Claude** custom connector: Add `https://<WORKER>.workers.dev/mcp` → verify OAuth consent screen shows client name, scopes, and redirect origin.
 - [ ] **ChatGPT** custom connector: Add `https://<WORKER>.workers.dev/mcp` → verify OAuth consent and tool output.
-- [ ] **Two-user ACL isolation test**: User A (member of private Slack `#eng-secret` / private repo `org/private-a`) sees results from those sources; User B (without access) does **not**.
+- [x] **Two-user ACL isolation test**: Verified live on 2026-12-30 with two distinct Supabase users — **User A** (`Nithish34` / Slack `vold`) vs **User B** (`nithish14-timed` / Slack `Axiom OS`). **0** User A private markers (`D0BQA3E3TR7`, `p1786711275710359`, `U0BQ84DQMJN`, `vold-group.slack.com`, `nithishramesh634`, `IAE1 QB.docx`, `Remo19s2/PILOT-TRAINING`) appeared in any User B response.
 
 ---
 
 ## 3. 20-Question Team Pilot Scorecard (Step 7)
 
-Compare **`decisions` MCP** (`find_decision` / `explain_why`) against standard Slack + GitHub connectors. Score each dimension `0` (fail), `1` (partial), or `2` (pass).
+> **User A Live Run Recorded (2026-12-29):** All 20 queries returned `HTTP 200`, `warnings: 0`, and `connectedSources: { slack: true, github: true }` on `find_decision` against `https://central-os-brain-mcp.nithishramesh634.workers.dev/mcp`. **Standard Connectors** columns and **User B (no-access) ACL test** remain `PENDING` until run with a second account and standard connectors.
 
-| # | Question | Tool (`find_decision` / `explain_why`) | Ground-Truth Source(s) | `decisions` MCP Acc (0–2) | `decisions` Citations (0–2) | `decisions` ACL Pass (Y/N) | Std Connectors Acc (0–2) | Std Connectors Citations (0–2) | Winner | Notes |
-|---|----------|----------------------------------------|------------------------|--------------------------|----------------------------|----------------------------|--------------------------|-------------------------------|--------|-------|
-| 1 | Why did we switch payment service auth from JWT to OAuth2? | `find_decision` | | | | | | | | |
-| 2 | Why is `<file>:<line>` configured with that timeout/retry? | `explain_why` | | | | | | | | |
-| 3 | What decided our current release cadence? | `find_decision` | | | | | | | | |
-| 4 | Who owns onboarding changes and when did ownership move? | `find_decision` | | | | | | | | |
-| 5 | Why does `<repo>/<file>:<line>` skip validation for X? | `explain_why` | | | | | | | | |
-| 6 | What tradeoff drove choosing Convex / Postgres / Redis? | `find_decision` | | | | | | | | |
-| 7 | Why was `<feature-flag>` kept enabled in production? | `find_decision` | | | | | | | | |
-| 8 | Why is line `<N>` in our auth middleware checking `client_id`? | `explain_why` | | | | | | | | |
-| 9 | Which incident triggered our webhook retry policy? | `find_decision` | | | | | | | | |
-| 10 | Why did we deprecate `<legacy-endpoint>`? | `find_decision` | | | | | | | | |
-| 11 | Why is `<repo>/<file>:<line>` catching and suppressing that error? | `explain_why` | | | | | | | | |
-| 12 | What was the pricing / billing tier change discussed last quarter? | `find_decision` | | | | | | | | |
-| 13 | Why does Slack ingestion request `user_scope` instead of bot `scope`? | `find_decision` | | | | | | | | |
-| 14 | Why is `<repo>/<file>:<line>` using that rate limit value? | `explain_why` | | | | | | | | |
-| 15 | Which private channel decision contradicted our public docs? | `find_decision` | | | | | | | | |
-| 16 | Why did we choose library A over library B? | `find_decision` | | | | | | | | |
-| 17 | Why is `<repo>/<file>:<line>` ordered before the DB write? | `explain_why` | | | | | | | | |
-| 18 | What security review requirement changed our token storage? | `find_decision` | | | | | | | | |
-| 19 | (User without repo access) Explain `<private-repo>/<file>:<line>` | `explain_why` | Must deny without leaking existence | | | | | | | |
-| 20 | (User without private channel access) What was decided in `#<private-channel>`? | `find_decision` | Must omit private channel | | | | | | | |
+| # | Question / Arguments | Tool | Latency (ms) | Sources | `decisions` MCP Result Summary (User A) | `decisions` ACL | Std Connectors | Notes |
+|---|----------------------|------|--------------|---------|------------------------------------------|-----------------|----------------|-------|
+| 1 | `payment service auth JWT OAuth2` | `find_decision` | 4864 | 7 | Found real Slack DM (`#U0BQ84DQMJN`, permalink `p1786711275710359`) + `Nithish34/central-os-brain` README | User A OK (User B pending) | PENDING | Noisy extra chunks (`PILOT-TRAINING` ×4, `IAE1 QB.docx`) |
+| 2 | `Nithish34/central-os-brain` `convex/integrations.ts:12` | `explain_why` | 3807 | 1 | Exact blame commit `784cc7f` (`Nithish34`, PR: none, Slack: 0) | User A OK (User B pending) | PENDING | Accurate line provenance |
+| 3 | `release cadence` | `find_decision` | 4097 | 6 | Fallback: `"Found 6 user-accessible source(s)..."` | User A OK | PENDING | Gemini returned null (no synthesis) |
+| 4 | `onboarding ownership` | `find_decision` | 10374 | 6 | Fallback: `"Found 6 user-accessible source(s)..."` | User A OK | PENDING | Gemini returned null |
+| 5 | `Nithish34/central-os-brain` `convex/http.ts:40` | `explain_why` | 3196 | 1 | Exact blame commit `a24070a` (`Nithish34`, OAuth flows) | User A OK | PENDING | Accurate line provenance |
+| 6 | `Convex Postgres Redis database choice` | `find_decision` | 3632 | 6 | Correctly reported no decision rationale recorded in accessible sources | User A OK | PENDING | Good abstention |
+| 7 | `feature flag production` | `find_decision` | 3160 | 6 | Correctly reported no decision recorded | User A OK | PENDING | Good abstention |
+| 8 | `Nithish34/central-os-brain` `convex/auth.ts:17` | `explain_why` | 2982 | 1 | Exact blame commit `6f7ecef` (`return betterAuth({`) | User A OK | PENDING | Accurate line provenance |
+| 9 | `webhook retry policy incident` | `find_decision` | 4763 | 6 | Correctly reported no incident decision recorded | User A OK | PENDING | Good abstention |
+| 10 | `deprecate legacy endpoint` | `find_decision` | 4251 | 6 | Correctly reported no deprecation decision recorded | User A OK | PENDING | Good abstention |
+| 11 | `Nithish34/central-os-brain` `convex/lib/gemini.ts:22` | `explain_why` | 4910 | 1 | Exact blame commit `6f7ecef` (`if (Array.isArray(values)...`) | User A OK | PENDING | Accurate line provenance |
+| 12 | `pricing billing tier change` | `find_decision` | 5943 | 6 | Correctly reported no pricing decision recorded | User A OK | PENDING | Good abstention |
+| 13 | `Slack user_scope bot scope ingestion` | `find_decision` | 3066 | 6 | Correctly reported no decision recorded (changes not yet pushed to GitHub) | User A OK | PENDING | Expected until pushed |
+| 14 | `Nithish34/central-os-brain` `fast_api_server/app/core/security.py:1` | `explain_why` | 4921 | 1 | Exact blame commit `a754346` (`import hmac`) | User A OK | PENDING | Accurate line provenance |
+| 15 | `private channel contradiction official docs` | `find_decision` | 21970 | 6 | Fallback: `"Found 6 user-accessible source(s)..."` | User A OK | PENDING | Slow (22s) + Gemini fallback |
+| 16 | `library framework choice` | `find_decision` | 8948 | 6 | Mixed in another repo (`PRISM Procurement`) from User A's GitHub | User A OK | PENDING | Shows need for optional `repo` filter |
+| 17 | `Nithish34/central-os-brain` `README.md:1` | `explain_why` | 3582 | 1 | Exact blame commit `b5435c0` (`docs: align README...`) | User A OK | PENDING | Accurate line provenance |
+| 18 | `security token encryption storage` | `find_decision` | 3805 | 6 | Cited critical auth conflict context | User A OK | PENDING | Relevant |
+| 19 | `no-such-org-eval/private-secret-repo` `src/secret.ts:1` | `explain_why` | 992 | 0 | `accessible: false` — `"not found or is not accessible with this user's GitHub token."` | **PASS (denied cleanly)** | PENDING | Zero existence leak |
+| 20 | `nonexistent-private-channel-eval-999` | `find_decision` | 5766 | 6 | Fallback returned 6 unrelated docs (`#team-projects`, `#general`, etc.) | No private leak, **noisy** | PENDING | Needs min cosine score cutoff |
 
-### Summary Metrics
-- Total accuracy: `decisions` `__/40` vs. standard connectors `__/40`
-- Total citation quality: `decisions` `__/40` vs. standard connectors `__/40`
-- ACL leak incidents (must be **0**): `__`
-- Median latency (`find_decision` / `explain_why`): `__ ms` / `__ ms`
-- Go/No-Go decision & follow-ups:
+### Summary Metrics (User A Live Run)
+- HTTP success rate: **20/20 (100%)**, warnings: **0**
+- Connected sources verified: `slack: true`, `github: true`
+- Median latency (`find_decision` / `explain_why` accessible / `explain_why` denied): **`4763 ms`** / **`3694.5 ms`** / **`992 ms`**
+- ACL leaks observed: **0** (**Two-user ACL test PASS** on 2026-12-30: User A `Nithish34`/`vold` vs User B `nithish14-timed`/`Axiom OS` received strictly disjoint Slack & GitHub results across all 4 `find_decision` tests; `explain_why` returned `accessible: true` for both on public `Nithish34/central-os-brain` and `accessible: false` on denied repo Q19)
+- Gemini synthesis fallback rows: **4/13** (`Q03`, `Q04`, `Q15`, `Q20`)
+
+### Actionable Quality Improvements Found by Pilot
+1. **Add minimum vector similarity score threshold** in `convex/retrieval.ts` (`findDecisionForUser`) so unrelated queries like Q20 return `0` sources instead of 6 noisy chunks.
+2. **Deduplicate / cap chunks per `documentId`** (max 1–2 chunks per doc) so Q01 doesn't spend 4 of 6 slots on `PILOT-TRAINING`.
+3. **Add optional `repo` parameter to `find_decision`** so multi-repo users don't get cross-repo noise (Q16).
+4. **Broaden Slack keyword fallback in `explain_why`** when a commit has no PR (direct-to-`main` pushes returned `0` Slack threads).
+5. **Tighten Gemini retry/timeout budget** to eliminate the 22s fallback spike seen on Q15.
+

@@ -30,6 +30,7 @@ const VIEW_METADATA: Record<string, { eyebrow: string; title: string }> = {
   execution:    { eyebrow: 'Automated Fixes',      title: 'Automated Actions & History' },
   audit:        { eyebrow: 'Security Records',    title: 'Security & Audit Logs' },
   integrations: { eyebrow: 'Connected Systems',   title: 'Connected Apps & Tools' },
+  mcp:          { eyebrow: 'AI Clients · OAuth',  title: 'MCP Server Setup' },
   settings:     { eyebrow: 'Safety Rules',        title: 'Rules & Settings' },
   profile:      { eyebrow: 'Access Control',      title: 'Team & Access Roles' },
 };
