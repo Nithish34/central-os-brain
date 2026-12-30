@@ -276,11 +276,20 @@ http.route({
       typeof body.organizationId === "string" && body.organizationId.trim()
         ? body.organizationId.trim()
         : undefined;
+    const repo =
+      typeof body.repo === "string" && body.repo.trim() ? body.repo.trim() : undefined;
+    if (repo && !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
+      return Response.json(
+        { error: "Field 'repo' must match 'owner/repo'." },
+        { status: 400 },
+      );
+    }
 
     const result = await ctx.runAction(internal.retrieval.findDecision, {
       userId: user.userId,
       organizationId,
       topic,
+      repo,
       topK,
     });
 
@@ -366,6 +375,16 @@ for (const provider of ["slack", "github", "jira", "notion", "teams", "gmail"]) 
         typeof payload.challenge === "string"
       ) {
         return new Response(JSON.stringify({ challenge: payload.challenge }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      // Slack runs in live-only mode by default so message content is not stored or
+      // retained after channel access is revoked. Set ENABLE_SLACK_WEBHOOK_STORAGE=true
+      // only for explicit compliance-approved ingestion.
+      if (provider === "slack" && process.env.ENABLE_SLACK_WEBHOOK_STORAGE !== "true") {
+        return new Response(JSON.stringify({ ok: true, skipped: "slack_live_only_mode" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });

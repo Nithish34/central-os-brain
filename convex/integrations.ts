@@ -29,8 +29,16 @@ export const SLACK_USER_SCOPES = [
 export const GITHUB_SCOPES = ["repo", "read:org", "user:email"];
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const MAX_SLACK_EXTRACTED_CHARS = 40_000;
 const CHUNK_SIZE = 1200;
+
+function isStoredSlackDocument(doc: { source: string; type: string; externalId?: string }): boolean {
+  return (
+    doc.source.toLowerCase() === "slack" ||
+    doc.type === "slack_channel" ||
+    doc.type === "slack_file" ||
+    Boolean(doc.externalId?.startsWith("slack:"))
+  );
+}
 
 export interface DecryptedUserConnection {
   status: string;
@@ -604,142 +612,77 @@ async function indexUserDocument(
   });
 }
 
-async function syncSlackFilesForUser(
-  ctx: ActionCtx,
-  organizationId: string,
-  userId: string,
-  slackToken: string,
-  teamName: string,
-  channelNames: Map<string, string>,
-): Promise<{ indexed: number; error: string | null; lines: string[] }> {
-  const filesResp = await fetch("https://slack.com/api/files.list?count=50", {
-    headers: { Authorization: `Bearer ${slackToken}` },
-  });
-  const filesData = (await filesResp.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!filesResp.ok || filesData.ok !== true) {
-    return {
-      indexed: 0,
-      error: typeof filesData.error === "string" ? filesData.error : `http_${filesResp.status}`,
-      lines: [],
-    };
-  }
-
-  const rawFiles = Array.isArray(filesData.files)
-    ? filesData.files.filter((f): f is Record<string, unknown> => Boolean(f && typeof f === "object"))
-    : [];
-
-  let indexed = 0;
-  const lines: string[] = [];
-
-  for (const f of rawFiles.slice(0, 20)) {
-    const fileId = typeof f.id === "string" ? f.id : "";
-    const filename =
-      typeof f.name === "string" ? f.name : typeof f.title === "string" ? f.title : "slack-file";
-    const title = typeof f.title === "string" ? f.title : filename;
-    const mimetype = typeof f.mimetype === "string" ? f.mimetype : "";
-    const filetype = typeof f.filetype === "string" ? f.filetype : "";
-    const mode = typeof f.mode === "string" ? f.mode : "";
-    const size = typeof f.size === "number" ? f.size : 0;
-    const permalink = typeof f.permalink === "string" ? f.permalink : "";
-    const downloadUrl =
-      typeof f.url_private_download === "string"
-        ? f.url_private_download
-        : typeof f.url_private === "string"
-          ? f.url_private
-          : "";
-    const preview =
-      typeof f.plain_text === "string"
-        ? f.plain_text
-        : typeof f.preview === "string"
-          ? f.preview
-          : typeof f.preview_plain_text === "string"
-            ? f.preview_plain_text
-            : "";
-
-    const chList = Array.isArray(f.channels)
-      ? f.channels
-      : Array.isArray(f.groups)
-        ? f.groups
-        : Array.isArray(f.ims)
-          ? f.ims
-          : [];
-    const chId = typeof chList[0] === "string" ? chList[0] : "shared";
-    const chName = channelNames.get(chId) ?? chId;
-
-    let extractedText = "";
-    let method = "metadata-only";
-    let dlError: string | null = null;
-    let extError: string | null = null;
-
-    if (mode === "external") {
-      method = "external-link";
-      extractedText = preview.trim();
-    } else if (downloadUrl) {
-      const res: {
-        text: string;
-        method: string;
-        downloadError: string | null;
-        extractionError: string | null;
-      } = await ctx.runAction(internal.slackFilesNode.downloadAndExtractSlackFile, {
-        url: downloadUrl,
-        slackToken,
-        filename,
-        mimetype,
-        filetype,
-      });
-      extractedText = res.text;
-      method = res.method;
-      dlError = res.downloadError;
-      extError = res.extractionError;
-    } else if (preview) {
-      extractedText = preview.trim();
-      method = "slack-preview";
+export const purgeUserSlackDocuments = internalMutation({
+  args: { userId: v.string() },
+  returns: v.object({ deletedDocs: v.number(), deletedChunks: v.number() }),
+  handler: async (ctx, args) => {
+    let deletedDocs = 0;
+    let deletedChunks = 0;
+    for await (const doc of ctx.db
+      .query("documents")
+      .withIndex("by_owner", (q) => q.eq("ownerUserId", args.userId))) {
+      if (!isStoredSlackDocument(doc)) continue;
+      for await (const chunk of ctx.db
+        .query("documentChunks")
+        .withIndex("by_document", (q) => q.eq("documentId", doc._id))) {
+        await ctx.db.delete(chunk._id);
+        deletedChunks += 1;
+      }
+      await ctx.db.delete(doc._id);
+      deletedDocs += 1;
     }
+    return { deletedDocs, deletedChunks };
+  },
+});
 
-    if (!extractedText && preview) {
-      extractedText = preview.trim();
-      method = `${method}+preview`;
+/**
+ * One-time cleanup mutation for legacy stored Slack documents and their chunks/embeddings.
+ * Defaults to `dryRun: true` so operators can inspect exact counts before deleting anything.
+ * Does NOT touch GitHub/Notion docs, userIntegrations, conflicts, auditLogs, or chat history.
+ */
+export const purgeAllStoredSlackDocuments = internalMutation({
+  args: {
+    dryRun: v.optional(v.boolean()),
+  },
+  returns: v.object({
+    dryRun: v.boolean(),
+    matchedDocs: v.number(),
+    matchedChunks: v.number(),
+    deletedDocs: v.number(),
+    deletedChunks: v.number(),
+    byType: v.record(v.string(), v.number()),
+  }),
+  handler: async (ctx, args) => {
+    const dryRun = args.dryRun ?? true;
+    let matchedDocs = 0;
+    let matchedChunks = 0;
+    let deletedDocs = 0;
+    let deletedChunks = 0;
+    const byType: Record<string, number> = {};
+
+    for await (const doc of ctx.db.query("documents")) {
+      if (!isStoredSlackDocument(doc)) continue;
+      matchedDocs += 1;
+      const typeKey = `${doc.source}:${doc.type}`;
+      byType[typeKey] = (byType[typeKey] ?? 0) + 1;
+
+      for await (const chunk of ctx.db
+        .query("documentChunks")
+        .withIndex("by_document", (q) => q.eq("documentId", doc._id))) {
+        matchedChunks += 1;
+        if (!dryRun) {
+          await ctx.db.delete(chunk._id);
+          deletedChunks += 1;
+        }
+      }
+      if (!dryRun) {
+        await ctx.db.delete(doc._id);
+        deletedDocs += 1;
+      }
     }
-
-    const header = [
-      `Slack File Shared in #${chName}`,
-      `Filename: ${filename}`,
-      `Title: ${title}`,
-      `Type: ${mimetype || filetype || "unknown"} (${size} bytes)`,
-      `Extraction Method: ${method}`,
-      permalink ? `Slack Link: ${permalink}` : "",
-      dlError ? `Download Note: ${dlError}` : "",
-      extError ? `Extraction Note: ${extError}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const body =
-      extractedText.trim() ||
-      "Binary or non-text file shared in Slack. File metadata is indexed above; no extractable text content was produced.";
-
-    const tags = ["slack", "slack-file", chName];
-    if (filetype) tags.push(filetype.toLowerCase());
-
-    await indexUserDocument(ctx, {
-      organizationId,
-      ownerUserId: userId,
-      externalId: `slack:file:${fileId || filename}`,
-      source: "Slack",
-      type: "slack_file",
-      title: `Slack #${chName}: ${title}`.slice(0, 200),
-      content: `${header}\n\n---\n\n${body}`.slice(0, MAX_SLACK_EXTRACTED_CHARS),
-      author: typeof f.user === "string" ? f.user : teamName,
-      owner: teamName,
-      tags: Array.from(new Set(tags)),
-    });
-
-    indexed += 1;
-    lines.push(`- ${filename} (${method}, #${chName})`);
-  }
-
-  return { indexed, error: null, lines };
-}
+    return { dryRun, matchedDocs, matchedChunks, deletedDocs, deletedChunks, byType };
+  },
+});
 
 async function runProviderSync(
   ctx: ActionCtx,
@@ -903,7 +846,9 @@ async function runProviderSync(
     };
   }
 
-  // Slack sync using THIS user's decrypted user OAuth token
+  // Slack runs strictly in LIVE-SEARCH mode (no messages, files, or channel summaries
+  // are stored in Convex). Verify the user token, count accessible channels, and purge
+  // any stale legacy Slack copies previously indexed for this user.
   const slackHeaders = { Authorization: `Bearer ${conn.accessToken}` };
   const authResp = await fetch("https://slack.com/api/auth.test", {
     method: "POST",
@@ -923,124 +868,35 @@ async function runProviderSync(
   const slackUserName = typeof authData.user === "string" ? authData.user : conn.accountId ?? "user";
   const accountLabel = `${slackUserName} (${teamName})`;
 
-  let channels: Array<Record<string, unknown>> = [];
+  let accessibleChannels = 0;
   const chResp = await fetch(
-    "https://slack.com/api/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=25",
+    "https://slack.com/api/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=100",
     { headers: slackHeaders },
   );
   const chData = (await chResp.json().catch(() => ({}))) as Record<string, unknown>;
   if (chResp.ok && chData.ok === true && Array.isArray(chData.channels)) {
-    channels = chData.channels.filter(
-      (c): c is Record<string, unknown> => Boolean(c && typeof c === "object"),
-    );
+    accessibleChannels = chData.channels.length;
   }
 
-  let totalMessages = 0;
-  const channelSummaryLines: string[] = [];
-  const channelNamesMap = new Map<string, string>();
-
-  for (const ch of channels) {
-    const id = typeof ch.id === "string" ? ch.id : "";
-    const name = typeof ch.name === "string" ? ch.name : id;
-    if (id) channelNamesMap.set(id, name);
-  }
-
-  for (const ch of channels.slice(0, 10)) {
-    const channelId = typeof ch.id === "string" ? ch.id : "";
-    const channelName = typeof ch.name === "string" ? ch.name : channelId;
-    if (!channelId) continue;
-
-    let messages: Array<Record<string, unknown>> = [];
-    const histResp = await fetch(
-      `https://slack.com/api/conversations.history?channel=${encodeURIComponent(channelId)}&limit=25`,
-      { headers: slackHeaders },
-    );
-    const histData = (await histResp.json().catch(() => ({}))) as Record<string, unknown>;
-    if (histResp.ok && histData.ok === true && Array.isArray(histData.messages)) {
-      messages = histData.messages.filter(
-        (m): m is Record<string, unknown> => Boolean(m && typeof m === "object"),
-      );
-    }
-
-    totalMessages += messages.length;
-    channelSummaryLines.push(`- #${channelName} (${messages.length} recent messages synced)`);
-
-    if (messages.length > 0) {
-      const lines = messages
-        .filter((m) => typeof m.text === "string" && m.text.trim().length > 0)
-        .map((m) => `[${String(m.user ?? "user")}] ${String(m.text)}`);
-
-      if (lines.length > 0) {
-        await indexUserDocument(ctx, {
-          organizationId,
-          ownerUserId: userId,
-          externalId: `slack:channel:${channelId}`,
-          source: "Slack",
-          type: "slack_channel",
-          title: `Slack #${channelName} (${teamName})`,
-          content: `Workspace: ${teamName}\nChannel: #${channelName}\nVisible to: ${slackUserName}\n\nRecent Messages:\n${lines.join("\n")}`,
-          author: slackUserName,
-          owner: teamName,
-          tags: ["slack", channelName],
-        });
-      }
-    }
-  }
-
-  const fileSync = await syncSlackFilesForUser(
-    ctx,
-    organizationId,
-    userId,
-    conn.accessToken,
-    teamName,
-    channelNamesMap,
+  const purged: { deletedDocs: number; deletedChunks: number } = await ctx.runMutation(
+    internal.integrations.purgeUserSlackDocuments,
+    { userId },
   );
-
-  const slackSummary = [
-    `Connected Slack Account: ${accountLabel}`,
-    `Channels Accessible to User: ${channels.length}`,
-    `Recent Messages Indexed: ${totalMessages}`,
-    `Files Indexed: ${fileSync.indexed}`,
-    fileSync.error ? `Files Sync Note: ${fileSync.error}` : "",
-    `Last Synced At: ${new Date().toISOString()}`,
-    "",
-    "Channels:",
-    channelSummaryLines.length > 0
-      ? channelSummaryLines.join("\n")
-      : "(No accessible channels found for this user.)",
-    "",
-    "Shared Files:",
-    fileSync.lines.length > 0
-      ? fileSync.lines.join("\n")
-      : "(No accessible files found for this user.)",
-  ]
-    .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
-    .join("\n");
-
-  await indexUserDocument(ctx, {
-    organizationId,
-    ownerUserId: userId,
-    externalId: "slack:workspace-summary",
-    source: "Slack",
-    type: "integration_summary",
-    title: `Connected Slack Summary (${accountLabel})`,
-    content: slackSummary,
-    author: slackUserName,
-    owner: teamName,
-    tags: ["slack", "summary"],
-  });
 
   await ctx.runMutation(internal.integrations.touchLastSync, {
     userId,
     provider: "slack",
     accountName: accountLabel,
-    eventsIngested: totalMessages,
+    eventsIngested: 0,
   });
+
+  const purgeNote =
+    purged.deletedDocs > 0 ? ` Removed ${purged.deletedDocs} legacy cached Slack doc(s).` : "";
 
   return {
     ok: true,
     accountName: accountLabel,
-    message: `Synced ${channels.length} Slack channel${channels.length === 1 ? "" : "s"} (${totalMessages} messages, ${fileSync.indexed} file${fileSync.indexed === 1 ? "" : "s"}) for ${accountLabel}.${fileSync.error ? ` (files note: ${fileSync.error})` : ""}`,
+    message: `Verified live Slack search for ${accountLabel} (${accessibleChannels} accessible channel${accessibleChannels === 1 ? "" : "s"}). Messages and files are queried live and not stored.${purgeNote}`,
   };
 }
 

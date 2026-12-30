@@ -188,7 +188,7 @@ test("Valid OAuth JWT lists find_decision and explain_why and forwards token to 
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "find_decision", arguments: { topic: "auth" } },
+        params: { name: "find_decision", arguments: { topic: "auth", repo: "org/app" } },
       }),
     }),
     env,
@@ -200,7 +200,7 @@ test("Valid OAuth JWT lists find_decision and explain_why and forwards token to 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, `${CONVEX_SITE_URL}/mcp/find-decision`);
   assert.equal(calls[0].auth, `Bearer ${validToken}`);
-  assert.deepEqual(calls[0].body, { topic: "auth" });
+  assert.deepEqual(calls[0].body, { topic: "auth", repo: "org/app" });
 
   const explainRes = await worker.fetch(
     new Request("https://decisions.workers.dev/mcp", {

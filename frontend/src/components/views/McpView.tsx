@@ -302,7 +302,7 @@ export const McpView: React.FC<McpViewProps> = ({ integrations, currentUser, onN
           <p className="mcp-step-desc">
             Your tokens are encrypted server-side and scoped strictly to what{' '}
             {currentUser?.email ? <strong>{currentUser.email}</strong> : 'your account'} can see.
-            Click <strong>Sync Now</strong> after connecting.
+            Slack is searched live (no message copies stored).
           </p>
           <button className="mcp-step-link" onClick={() => onNavigate('integrations')}>
             Open Connections <ArrowRight size={13} />
@@ -393,10 +393,11 @@ export const McpView: React.FC<McpViewProps> = ({ integrations, currentUser, onN
         <div className="mcp-tools-grid">
           <div className="mcp-tool-card">
             <div className="mcp-tool-name">find_decision</div>
-            <div className="mcp-tool-args">input: {'{ topic: string }'}</div>
+            <div className="mcp-tool-args">input: {'{ topic: string, repo?: "owner/repo" }'}</div>
             <p className="mcp-tool-desc">
-              Searches your Slack messages, GitHub repos/PRs, and indexed docs to explain why a
-              decision was made, with direct citations and confidence score.
+              Runs live Slack search (nothing stored) plus your GitHub repos/PRs and indexed docs
+              to explain why a decision was made, with direct citations. Pass optional{' '}
+              <code>repo</code> to scope results to one repository.
             </p>
             <button
               type="button"

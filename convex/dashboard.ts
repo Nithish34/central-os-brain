@@ -32,8 +32,16 @@ export const getDashboardSnapshot = query({
         : Promise.resolve([]),
     ]);
 
-    // Never expose another user's private synced Slack/GitHub documents.
+    // Never expose another user's private synced docs or legacy stored Slack copies.
     const documents = allDocuments.filter((d) => {
+      if (
+        d.source.toLowerCase() === "slack" ||
+        d.type === "slack_channel" ||
+        d.type === "slack_file" ||
+        Boolean(d.externalId?.startsWith("slack:"))
+      ) {
+        return false;
+      }
       if (d.visibilityScope === "private_user" || Boolean(d.ownerUserId)) {
         return user !== null && d.ownerUserId === user.userId;
       }

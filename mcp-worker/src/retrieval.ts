@@ -32,9 +32,16 @@ export async function findDecision(
   env: WorkerEnv,
   bearerToken: string,
   topic: string,
+  repo?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<unknown> {
-  return await callConvexMcpEndpoint(env, "/mcp/find-decision", bearerToken, { topic }, fetchImpl);
+  return await callConvexMcpEndpoint(
+    env,
+    "/mcp/find-decision",
+    bearerToken,
+    repo ? { topic, repo } : { topic },
+    fetchImpl,
+  );
 }
 
 export async function explainWhy(

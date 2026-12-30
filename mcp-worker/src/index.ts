@@ -129,21 +129,26 @@ export function createWorkerHandler(options: VerifyOptions = {}) {
             "find_decision",
             {
               description:
-                "Find why a decision was made across Slack, GitHub, and docs accessible to the signed-in user, with sources.",
+                "Find why a decision was made across live Slack search, GitHub, and docs accessible to the signed-in user, with sources.",
               inputSchema: {
                 topic: z
                   .string()
                   .min(1)
                   .max(300)
                   .describe("Decision topic, feature, or question to investigate"),
+                repo: z
+                  .string()
+                  .regex(/^[^/\s]+\/[^/\s]+$/, "Expected 'owner/repo' format")
+                  .optional()
+                  .describe("Optional GitHub repository filter in owner/repo format"),
               },
             },
-            async ({ topic }) => ({
+            async ({ topic, repo }) => ({
               content: [
                 {
                   type: "text",
                   text: JSON.stringify(
-                    await findDecision(env, rawToken, topic, options.fetchImpl),
+                    await findDecision(env, rawToken, topic, repo, options.fetchImpl),
                   ),
                 },
               ],

@@ -49,20 +49,32 @@ export async function generateChatCompletionGemini(
       ? crypto.randomUUID()
       : `trace-${Date.now()}`;
   const startedAt = Date.now();
+  const TOTAL_BUDGET_MS = 12_000;
+  const PER_MODEL_TIMEOUT_MS = 6_000;
 
   for (const model of ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-2.0-flash"]) {
+    const remaining = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (remaining <= 500) break;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      Math.min(PER_MODEL_TIMEOUT_MS, remaining),
+    );
     try {
       const resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: "user", parts: [{ text: userMessage }] }],
           }),
         },
       );
+      clearTimeout(timeoutId);
       if (resp.ok) {
         const data = (await resp.json()) as {
           candidates?: Array<{
@@ -99,6 +111,7 @@ export async function generateChatCompletionGemini(
         }
       }
     } catch {
+      clearTimeout(timeoutId);
       // try next model in cascade
     }
   }

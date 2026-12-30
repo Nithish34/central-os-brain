@@ -121,6 +121,27 @@ interface UserRetrievalContext {
   recentHistory: Array<{ role: string; content: string }>;
 }
 
+const MIN_VECTOR_SCORE = 0.55;
+const MAX_CHUNKS_PER_DOC = 2;
+
+function isStoredSlackDoc(doc: { source: string; type?: string; externalId?: string }): boolean {
+  return (
+    doc.source.toLowerCase() === "slack" ||
+    doc.type === "slack_channel" ||
+    doc.type === "slack_file" ||
+    Boolean(doc.externalId?.startsWith("slack:"))
+  );
+}
+
+function extractLineIdentifier(line: string): string | null {
+  const matches = line.match(/\b[a-zA-Z_][a-zA-Z0-9_]{5,}\b/g) ?? [];
+  const skip = new Set(["import", "export", "return", "const", "function", "default", "interface", "string", "number", "boolean", "promise", "module", "require", "undefined", "null"]);
+  for (const m of matches) {
+    if (!skip.has(m.toLowerCase())) return m;
+  }
+  return null;
+}
+
 function tokenize(text: string): string[] {
   return Array.from(new Set(text.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []));
 }
@@ -193,8 +214,11 @@ export const getUserRetrievalContext = internalQuery({
       lastSyncAt: i.lastSyncAt ? new Date(i.lastSyncAt).toISOString() : null,
     }));
 
-    const summaryDocs = userDocs
-      .filter((d) => d.type === "integration_summary" || d.type === "slack_file")
+    // Live-only Slack policy: exclude any legacy stored Slack documents from retrieval.
+    const nonSlackUserDocs = userDocs.filter((d) => !isStoredSlackDoc(d));
+
+    const summaryDocs = nonSlackUserDocs
+      .filter((d) => d.type === "integration_summary")
       .slice(0, 12)
       .map((d) => ({
         documentId: d._id,
@@ -229,7 +253,7 @@ export const getUserRetrievalContext = internalQuery({
       connectedIntegrations,
       summaryDocs,
       matchingConflicts,
-      totalDocuments: userDocs.length,
+      totalDocuments: nonSlackUserDocs.length,
       recentHistory: historyDesc.reverse().map((m) => ({ role: m.role, content: m.content })),
     };
   },
@@ -300,6 +324,7 @@ async function searchSlackLive(
 async function searchGitHubLive(
   ghToken: string,
   topic: string,
+  repoFilter?: string,
 ): Promise<{ sources: DecisionSource[]; warning?: string }> {
   try {
     const ghHeaders = {
@@ -308,24 +333,29 @@ async function searchGitHubLive(
       "User-Agent": "CompanyBrain-OS",
     };
 
-    const userReposResp = await fetch(
-      "https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member",
-      { headers: ghHeaders },
-    );
     const allowedRepos = new Set<string>();
-    if (userReposResp.ok) {
-      const repos = (await userReposResp.json().catch(() => [])) as unknown;
-      if (Array.isArray(repos)) {
-        for (const r of repos) {
-          if (r && typeof r === "object" && typeof (r as Record<string, unknown>).full_name === "string") {
-            allowedRepos.add(String((r as Record<string, unknown>).full_name).toLowerCase());
+    if (repoFilter) {
+      allowedRepos.add(repoFilter.toLowerCase());
+    } else {
+      const userReposResp = await fetch(
+        "https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member",
+        { headers: ghHeaders },
+      );
+      if (userReposResp.ok) {
+        const repos = (await userReposResp.json().catch(() => [])) as unknown;
+        if (Array.isArray(repos)) {
+          for (const r of repos) {
+            if (r && typeof r === "object" && typeof (r as Record<string, unknown>).full_name === "string") {
+              allowedRepos.add(String((r as Record<string, unknown>).full_name).toLowerCase());
+            }
           }
         }
       }
     }
 
+    const scopedQuery = repoFilter ? `${topic} repo:${repoFilter}` : topic;
     const searchResp = await fetch(
-      `https://api.github.com/search/issues?q=${encodeURIComponent(topic)}+in:title,body&per_page=8&sort=updated`,
+      `https://api.github.com/search/issues?q=${encodeURIComponent(scopedQuery)}+in:title,body&per_page=8&sort=updated`,
       { headers: ghHeaders },
     );
     if (!searchResp.ok) {
@@ -375,6 +405,7 @@ export async function findDecisionForUser(
     userId: string;
     organizationId?: string;
     topic: string;
+    repo?: string;
     topK?: number;
     sessionId?: Id<"chatSessions">;
     skipSummary?: boolean;
@@ -382,12 +413,16 @@ export async function findDecisionForUser(
 ): Promise<DecisionResult> {
   const topK = Math.max(1, Math.min(params.topK ?? 6, 12));
   const warnings: string[] = [];
+  const repoFilter = params.repo?.trim() || undefined;
+  if (repoFilter && !/^[^/\s]+\/[^/\s]+$/.test(repoFilter)) {
+    throw new Error("Invalid repo filter; expected 'owner/repo'.");
+  }
 
   const [grounding, slackConn, githubConn] = await Promise.all([
     ctx.runQuery(internal.retrieval.getUserRetrievalContext, {
       userId: params.userId,
       organizationId: params.organizationId,
-      query: params.topic,
+      query: repoFilter ? `${params.topic} ${repoFilter}` : params.topic,
       sessionId: params.sessionId,
     }) as Promise<UserRetrievalContext>,
     getDecryptedUserConnection(ctx, params.userId, "slack").catch(() => {
@@ -400,20 +435,93 @@ export async function findDecisionForUser(
     }),
   ]);
 
+  // If caller requested a specific repo, verify THIS user has GitHub access before reading anything.
+  if (repoFilter) {
+    if (!githubConn?.accessToken) {
+      return {
+        topic: params.topic,
+        summary: "GitHub is not connected for this user. Connect GitHub in Connections to filter by repository.",
+        confidence: 0,
+        decisions: [],
+        connectedSources: {
+          slack: Boolean(slackConn?.status === "connected" && slackConn?.accessToken),
+          github: false,
+        },
+        warnings,
+        citations: [],
+        grounding: {
+          connectedIntegrations: grounding.connectedIntegrations,
+          summaryDocs: [],
+          totalDocuments: grounding.totalDocuments,
+          recentHistory: grounding.recentHistory,
+        },
+      };
+    }
+    const canReadRepo = await verifyGitHubRepoAccess(githubConn.accessToken, repoFilter);
+    if (!canReadRepo) {
+      return {
+        topic: params.topic,
+        summary: `Repository "${repoFilter}" was not found or is not accessible with this user's GitHub token.`,
+        confidence: 0,
+        decisions: [],
+        connectedSources: {
+          slack: Boolean(slackConn?.status === "connected" && slackConn?.accessToken),
+          github: true,
+        },
+        warnings,
+        citations: [],
+        grounding: {
+          connectedIntegrations: grounding.connectedIntegrations,
+          summaryDocs: [],
+          totalDocuments: grounding.totalDocuments,
+          recentHistory: grounding.recentHistory,
+        },
+      };
+    }
+  }
+
   const queryVec = await embedTextGemini(params.topic, 768);
-  const hits = await ctx.vectorSearch("documentChunks", "by_embedding", {
+  const rawHits = await ctx.vectorSearch("documentChunks", "by_embedding", {
     vector: queryVec,
-    limit: topK,
+    limit: Math.max(topK * 2, 12),
     filter: (q) => q.eq("ownerUserId", params.userId),
   });
 
-  const vectorCitations: LoadedChunk[] = await ctx.runQuery(internal.rag.loadChunksByIds, {
-    chunkIds: hits.map((h) => h._id),
-  });
+  // 1. Score cutoff: drop low-similarity noise so unrelated docs never appear as evidence.
+  const qualifiedHits = rawHits.filter((h) => h._score >= MIN_VECTOR_SCORE);
+  const loadedChunks: LoadedChunk[] =
+    qualifiedHits.length > 0
+      ? await ctx.runQuery(internal.rag.loadChunksByIds, {
+          chunkIds: qualifiedHits.map((h) => h._id),
+        })
+      : [];
+
+  // 2. Live-only Slack + optional repo filter + per-document chunk cap (max 2 chunks per doc).
+  const chunksPerDoc = new Map<string, number>();
+  const vectorCitations: LoadedChunk[] = [];
+  for (const chunk of loadedChunks) {
+    if (isStoredSlackDoc({ source: chunk.documentSource })) continue;
+    if (
+      repoFilter &&
+      chunk.documentSource.toLowerCase() === "github" &&
+      !chunk.documentTitle.toLowerCase().includes(repoFilter.toLowerCase()) &&
+      !chunk.content.toLowerCase().includes(repoFilter.toLowerCase())
+    ) {
+      continue;
+    }
+    const count = chunksPerDoc.get(chunk.documentId) ?? 0;
+    if (count >= MAX_CHUNKS_PER_DOC) continue;
+    chunksPerDoc.set(chunk.documentId, count + 1);
+    vectorCitations.push(chunk);
+    if (vectorCitations.length >= topK) break;
+  }
 
   const citations: LoadedChunk[] = [...vectorCitations];
   const seenDocIds = new Set(citations.map((c) => c.documentId));
   for (const s of grounding.summaryDocs) {
+    if (repoFilter && s.source.toLowerCase() === "github" && !s.content.toLowerCase().includes(repoFilter.toLowerCase())) {
+      continue;
+    }
     if (!seenDocIds.has(s.documentId)) {
       citations.unshift({
         chunkId: s.documentId,
@@ -427,20 +535,24 @@ export async function findDecisionForUser(
     }
   }
 
-  // Live permission-scoped searches using THIS user's decrypted tokens
+  // Live permission-scoped searches using THIS user's decrypted tokens.
+  const slackQuery = repoFilter ? `${params.topic} ${repoFilter.split("/")[1]}` : params.topic;
   const slackLive = slackConn?.accessToken
-    ? await searchSlackLive(slackConn.accessToken, params.topic, 6)
+    ? await searchSlackLive(slackConn.accessToken, slackQuery, 6)
     : { matches: [] };
   if (slackLive.warning) warnings.push(slackLive.warning);
 
   const githubLive = githubConn?.accessToken
-    ? await searchGitHubLive(githubConn.accessToken, params.topic)
+    ? await searchGitHubLive(githubConn.accessToken, params.topic, repoFilter)
     : { sources: [] };
   if (githubLive.warning) warnings.push(githubLive.warning);
 
   // Only include repo-linked conflicts if THIS user can actually access that repo via their GitHub token.
   const visibleConflicts: UserRetrievalContext["matchingConflicts"] = [];
   for (const conflict of grounding.matchingConflicts) {
+    if (repoFilter && conflict.targetRepo?.toLowerCase() !== repoFilter.toLowerCase()) {
+      continue;
+    }
     if (conflict.targetRepo) {
       if (!githubConn?.accessToken) continue;
       const canAccess = await verifyGitHubRepoAccess(githubConn.accessToken, conflict.targetRepo);
@@ -449,9 +561,9 @@ export async function findDecisionForUser(
     visibleConflicts.push(conflict);
   }
 
-  const allSources: DecisionSource[] = [];
+  const rawSources: DecisionSource[] = [];
   for (const s of slackLive.matches) {
-    allSources.push({
+    rawSources.push({
       provider: "slack",
       title: `Slack #${s.channel}`,
       url: s.url,
@@ -460,27 +572,33 @@ export async function findDecisionForUser(
       snippet: s.text,
     });
   }
-  allSources.push(...githubLive.sources);
+  rawSources.push(...githubLive.sources);
   for (const c of vectorCitations) {
-    allSources.push({
+    rawSources.push({
       provider:
-        c.documentSource.toLowerCase() === "slack"
-          ? "slack"
-          : c.documentSource.toLowerCase() === "github"
-            ? "github"
-            : "document",
+        c.documentSource.toLowerCase() === "github" ? "github" : "document",
       title: c.documentTitle,
       author: c.owner,
       snippet: c.content.slice(0, 400),
     });
   }
   for (const conf of visibleConflicts) {
-    allSources.push({
+    rawSources.push({
       provider: "conflict",
       title: conf.title,
       timestamp: conf.updatedAt,
       snippet: `${conf.oldClaim} -> ${conf.newClaim}`,
     });
+  }
+
+  // Deduplicate identical (provider, title, snippet-prefix) sources
+  const seenSourceKeys = new Set<string>();
+  const allSources: DecisionSource[] = [];
+  for (const src of rawSources) {
+    const key = `${src.provider}|${src.title}|${src.snippet.slice(0, 100)}`;
+    if (seenSourceKeys.has(key)) continue;
+    seenSourceKeys.add(key);
+    allSources.push(src);
   }
 
   const decisions: DecisionItem[] = visibleConflicts.map((c) => ({
@@ -818,14 +936,33 @@ export async function explainWhyForUser(
     }
   }
 
-  // 4. Search user's Slack messages for PR number, short SHA, or filename
+  // 4. Live Slack search with fallback keywords when no PR exists (e.g. direct-to-main commits).
   let slackThreads: ExplainWhyResult["slackThreads"] = [];
   if (slackConn?.accessToken) {
     const baseName = params.file.split("/").pop() ?? params.file;
-    const term = pullRequest ? `#${pullRequest.number}` : commit?.sha.slice(0, 7) ?? baseName;
-    const slackRes = await searchSlackLive(slackConn.accessToken, term, 5);
-    slackThreads = slackRes.matches;
-    if (slackRes.warning) warnings.push(slackRes.warning);
+    const stem = baseName.replace(/\.[^.]+$/, "");
+    const ident = extractLineIdentifier(targetLineText);
+    const terms: string[] = [];
+    if (pullRequest) terms.push(`#${pullRequest.number}`);
+    if (commit?.sha) terms.push(commit.sha.slice(0, 7));
+    if (!pullRequest && stem.length >= 4) terms.push(stem);
+    if (!pullRequest && ident && ident.toLowerCase() !== stem.toLowerCase()) terms.push(ident);
+
+    const seenSlack = new Set<string>();
+    for (const term of terms.slice(0, 3)) {
+      if (slackThreads.length >= 5) break;
+      const slackRes = await searchSlackLive(slackConn.accessToken, term, 5);
+      if (slackRes.warning) warnings.push(slackRes.warning);
+      for (const m of slackRes.matches) {
+        const key = m.url ?? `${m.channel}:${m.timestamp}:${m.text.slice(0, 60)}`;
+        if (seenSlack.has(key)) continue;
+        seenSlack.add(key);
+        slackThreads.push(m);
+        if (slackThreads.length >= 5) break;
+      }
+      if (slackThreads.length >= 2 && term.startsWith("#")) break;
+    }
+
     for (const s of slackThreads) {
       sources.push({
         provider: "slack",
@@ -907,6 +1044,7 @@ export const findDecision = internalAction({
     userId: v.string(),
     organizationId: v.optional(v.string()),
     topic: v.string(),
+    repo: v.optional(v.string()),
     topK: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<DecisionResult> => {
@@ -931,6 +1069,7 @@ export const findDecisionPublic = action({
   args: {
     organizationId: v.optional(v.string()),
     topic: v.string(),
+    repo: v.optional(v.string()),
     topK: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<DecisionResult> => {
@@ -939,6 +1078,7 @@ export const findDecisionPublic = action({
       userId: user.userId,
       organizationId: args.organizationId,
       topic: args.topic,
+      repo: args.repo,
       topK: args.topK,
     });
   },
